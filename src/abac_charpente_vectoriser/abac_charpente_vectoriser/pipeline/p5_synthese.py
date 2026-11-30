@@ -102,8 +102,12 @@ def synthetiser(
 
         admissible: np.ndarray = taux_global_L <= 1.0
         L_max: float | None
-        if admissible.any():
-            idx_max: int = int(np.where(admissible)[0][-1])
+        # Portée max = dernière portée AVANT le premier dépassement : si le taux
+        # n'est pas monotone en L, une portée plus longue qui repasse sous 1.0
+        # après un échec ne doit pas être validée.
+        if admissible[0]:
+            echecs: np.ndarray = np.where(~admissible)[0]
+            idx_max: int = int(echecs[0]) - 1 if echecs.size else len(admissible) - 1
             L_max = float(longueurs_m[idx_max])
         else:
             L_max = None

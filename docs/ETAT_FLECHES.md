@@ -44,7 +44,7 @@ Valeurs rationalisées pour bâtiments courants (reproduites dans `donnees/limit
 | **2** | `FlecheInst` | Utilise G+Q total au lieu de Q seul (AN française) | ✅ **CORRIGÉE** | `q_Q = q_d − q_G` → seules les charges variables |
 | **3** | `FlecheSecondOeuvre` — double flexion | Calcul axe fort uniquement pour les pannes déversées | ✅ **CORRIGÉE** | Décomposition G/Q/G2 par axe y et z, composante verticale |
 | **4** | Tous (double flexion) | Résultante vectorielle $\sqrt{w_y^2+w_z^2}$ ≠ flèche verticale | ✅ **CORRIGÉE** | Composante verticale $w_{vert} = w_y \cos\alpha + w_z \sin\alpha$ |
-| **5** | `FlecheFin` | $w_{fin} = (w_G+w_Q)(1+k_{def})$ — k_def appliqué à Q | ✅ **CORRIGÉE** | Formule EC5 exacte $\psi_2=0$ : $w_{fin} = w_G(1+k_{def}) + w_Q$ |
+| **5** | `FlecheFin` | $w_{fin} = (w_G+w_Q)(1+k_{def})$ — k_def appliqué à Q | ✅ **CORRIGÉE (2026-11-30)** | EC5 (7.3) exacte : $w_{fin} = w_{inst}(	ext{CAR}) + k_{def}\cdot w(	ext{QPERM})$, soit $(G_1+G_2)(1+k_{def}) + Q(1+\psi_2 k_{def})$. G2 et la part $\psi_2 Q$ fluent (corrige une version qui oubliait le fluage de G2 et le terme $\psi_2$). Test : `tests/test_golden_ec5.py` |
 
 ---
 

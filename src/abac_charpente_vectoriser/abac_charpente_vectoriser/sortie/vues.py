@@ -172,6 +172,18 @@ def _produire_agregation(
     df_ok: pd.DataFrame = (
         df[df["verifie"]].copy() if "verifie" in df.columns else df.copy()
     )
+    # Portée admissible = dernière portée AVANT le premier échec (par config × matériau) :
+    # une portée plus longue qui repasse sous 1.0 après un échec n'est pas validée.
+    cles_cfg: list[str] = [
+        c for c in ("id_config_calcul", "id_config_materiau") if c in df.columns
+    ]
+    if "verifie" in df.columns and len(cles_cfg) == 2 and not df_ok.empty:
+        premier_echec: pd.Series = (
+            df[~df["verifie"]].groupby(cles_cfg)["longueur_m"].min().rename("_L_echec")
+        )
+        df_ok = df_ok.join(premier_echec, on=cles_cfg)
+        df_ok = df_ok[df_ok["_L_echec"].isna() | (df_ok["longueur_m"] < df_ok["_L_echec"])]
+        df_ok = df_ok.drop(columns="_L_echec")
     if df_ok.empty:
         return pd.DataFrame()
 

@@ -23,7 +23,7 @@ g_k_kNm2          = [0.190,0.210,0.218,0.225,0.230,0.238,0.240,0.245,0.250,0.253
 g2_k_kNm2         = [0.17]
 q_k_kNm2          = 0.0
 categorie_q       = "H"
-s_k_kNm2          = 0.36
+s_k_kNm2          = 0.45
 w_k_kNm2          = 0.0
 type_toiture_vent = "1_pan"   # "1_pan" | "2_pans" | "terrasse"
 

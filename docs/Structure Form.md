@@ -203,7 +203,7 @@ Nous pouvons vous proposée les article suivants :
 Attention:
 - Ces valeurs sont  calculées en fonction des règles de construction en vigeur (Eurocodes 5, Eurocode 0 et Eurocode 1). 
 - La présence d'éléments fragiles (comme le placo) est prise en compte dans ces calculs. 
-- Nous attirons l'attention sur le fait qu'ils sont réalisés dans notre zone géographique, à savoir une zone de neige A1  et une zone de vent 3".
+- Nous attirons l'attention sur le fait qu'ils sont réalisés dans notre zone géographique, à savoir une zone de neige A1 (altitude ≤ 200 m). L'action du vent n'est pas prise en compte dans ces calculs.
 - Il s'agit d'une aide au chiffrage et en aucun cas une note de calculs précises pour la mise en œuvre.
 
 Pour toutes questions, nous restons à votre disposition en retoure de cet e-mail.

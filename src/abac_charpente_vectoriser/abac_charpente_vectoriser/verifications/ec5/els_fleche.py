@@ -209,25 +209,66 @@ def _w_fin_composantes(
     espace,
     L_m: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray, np.ndarray]:
-    """Flèche finale Wfin = w_G*(1+k_def) + w_Q — composantes par axe.
+    """Flèche finale — EC5 §7.2(2) eq.(7.3) — composantes par axe.
+
+    ``w_fin = w_inst(combinaison caractéristique) + k_def × w(quasi-permanent)``
+    soit ``(G1+G2)(1+k_def) + Q(1+ψ2·k_def)`` : le fluage s'applique à toutes
+    les charges permanentes (G1 et G2) et à la part quasi-permanente ψ2·Q des
+    variables. La combinaison ELS_QPERM fournit la charge quasi-permanente.
 
     Returns (w_fin_y_mm, w_fin_z_mm|None, w_fin_comb_mm, L_ref_m)
     """
     E: np.ndarray = espace.E_mean_MPa_arr
     I_y: np.ndarray = espace.I_y_cm4_arr
     k11M: np.ndarray = espace.k_def_arr[np.newaxis, np.newaxis, :]
-    q_G_y, q_Q_y, q_G_z, q_Q_z = _decomposer_G_Q(espace, L_m)
+    L_L11: np.ndarray = L_m[:, np.newaxis, np.newaxis]
 
-    w_G_y: np.ndarray = _fleche_bi_appui(q_G_y, L_m, E, I_y)
-    w_Q_y: np.ndarray = _fleche_bi_appui(q_Q_y, L_m, E, I_y)
-    w_fin_y: np.ndarray = w_G_y * (1.0 + k11M) + w_Q_y
+    double: bool = bool(
+        espace.fleches_double
+        and espace.M_y_kNm is not None
+        and espace.M_z_kNm is not None
+    )
+
+    # Charge quasi-permanente (combinaison ELS_QPERM) — (n_L, 1, n_M)
+    idx_qp: list[int] = [
+        i for i, c in enumerate(espace.combinaisons) if c.type_combinaison == "QPERM"
+    ]
+    if idx_qp:
+        i_qp: int = idx_qp[0]
+        if espace.M_y_kNm is not None:
+            q_qp_y: np.ndarray = espace.M_y_kNm[:, i_qp : i_qp + 1, :] * 8.0 / L_L11**2
+        else:
+            q_qp_y = espace.q_d_kNm[:, i_qp : i_qp + 1, :]
+        q_qp_z: np.ndarray | None = (
+            espace.M_z_kNm[:, i_qp : i_qp + 1, :] * 8.0 / L_L11**2
+            if double
+            else None
+        )
+    else:  # filet de sécurité : permanentes seules (G1 + G2), sans part variable
+        q_perm: np.ndarray = espace.q_G_kNm[:, :1, :] + float(espace.q_G2_kNm)
+        if espace.pente_rad is not None and double:
+            q_qp_y = q_perm * math.cos(espace.pente_rad)
+            q_qp_z = q_perm * math.sin(espace.pente_rad)
+        else:
+            q_qp_y, q_qp_z = q_perm, None
+
+    # Charge de la combinaison caractéristique — (n_L, n_C, n_M)
+    q_c_y: np.ndarray = (
+        espace.M_y_kNm * 8.0 / L_L11**2
+        if espace.M_y_kNm is not None
+        else espace.q_d_kNm
+    )
+    w_fin_y: np.ndarray = _fleche_bi_appui(q_c_y, L_m, E, I_y) + k11M * _fleche_bi_appui(
+        q_qp_y, L_m, E, I_y
+    )
 
     w_fin_z: np.ndarray | None = None
-    if q_Q_z is not None:
+    if double and q_qp_z is not None:
         I_z: np.ndarray = espace.I_z_cm4_arr
-        w_G_z: np.ndarray = _fleche_bi_appui(q_G_z, L_m, E, I_z)  # type: ignore[arg-type]
-        w_Q_z: np.ndarray = _fleche_bi_appui(q_Q_z, L_m, E, I_z)
-        w_fin_z = w_G_z * (1.0 + k11M) + w_Q_z
+        q_c_z: np.ndarray = espace.M_z_kNm * 8.0 / L_L11**2  # type: ignore[operator]
+        w_fin_z = _fleche_bi_appui(q_c_z, L_m, E, I_z) + k11M * _fleche_bi_appui(
+            q_qp_z, L_m, E, I_z
+        )
 
     w_fin_comb: np.ndarray = _composante_verticale(w_fin_y, w_fin_z, espace.pente_rad)
     if espace.longueur_projetee_m is not None and espace.pente_rad is not None:
