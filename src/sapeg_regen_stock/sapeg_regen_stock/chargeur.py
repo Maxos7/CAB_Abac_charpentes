@@ -4,13 +4,13 @@ Le CSV est lu UNE fois ; chaque profil d'article le parcourt ligne à ligne :
 
     1. périmètre        catégories (branches de l'arbre), unité de vente, type de produit
     2. doublons         identifiant produit
-    3. attributs        extracteur du profil (bois : dimensions, classe, essence ; générique : TOML)
+    3. attributs        les [[profil.attribut]] du profil, dans l'ordre (classe `Extracteur`)
     4. disponibilité    commandable (fait foi) et recoupement « en stock »
     5. famille          chemin complet de la catégorie
     6. identifiant      hash des colonnes choisies par le profil
 
-Extracteurs : ExtracteurBois (b×h×L, classe de résistance, essence) et ExtracteurGenerique
-(attributs déclarés dans le TOML). Aucune valeur de réglage n'est écrite ici.
+Sources d'attribut : simples (colonne, libelle, table, constante) et composites (dimensions,
+classe_resistance, controle_libelle, essence). Aucune valeur de réglage n'est écrite ici.
 """
 
 from __future__ import annotations
@@ -63,35 +63,72 @@ def detecter_fichier_stock(
     return sélectionné
 
 
-# ──── extracteurs ───────────────────────────────────────────────────────────────────────────
+# ──── extracteur ────────────────────────────────────────────────────────────────────────────
 
-class ExtracteurBois:
-    """Attributs d'une pièce de bois de structure (b, h, L, classe de résistance, essence)."""
+class Extracteur:
+    """Calcule les attributs d'un produit selon les [[profil.attribut]] du profil, dans l'ordre.
+
+    Sources simples (un attribut = un nom) : colonne, libelle, table, constante.
+    Sources composites (une brique de logique, plusieurs champs de noms fixes) :
+        dimensions         b_mm, h_mm, L_max_m          colonnes + unités, b = petite dimension
+        classe_resistance  classe_resistance, classe_dans_libelle, classe_estimee, qualite
+        controle_libelle   anomalie                     libellé / colonnes (après « dimensions »)
+        essence            essence                      essences du questionnaire ou « Autre »
+
+    `extraire` retourne les attributs du produit, ou None s'il est rejeté (rejet compté et tracé).
+    """
 
     def __init__(self, ch) -> None:
         self.ch = ch
-        p = ch.profil.cfg
-        self.p = p
-        self.regles_eq = {
-            tuple(norm(x).strip() for x in (k.split("|") + [""])[:2]): v
-            for k, v in p["classes_essence_qualite"].items()
+        self.specs = ch.profil.attributs
+        self.motifs: dict[int, object] = {}
+        self.classe: dict = {}
+        self._sources = {
+            "colonne": self._s_simple, "libelle": self._s_simple, "table": self._s_simple,
+            "constante": self._s_simple, "dimensions": self._s_dimensions,
+            "classe_resistance": self._s_classe, "controle_libelle": self._s_controle,
+            "essence": self._s_essence,
         }
-        self.defauts_cat = {k.strip().upper(): v for k, v in p["classes_defaut_categories"].items()}
-        self.alias = p["alias_classes"]
-        if ch.cols.largeur is None or ch.cols.hauteur is None or ch.cols.longueur is None:
-            logger.error("Profil bois_structure : colonnes longueur/largeur/hauteur introuvables.")
-            sys.exit(2)
+        for i, spec in enumerate(self.specs):
+            src = spec["source"]
+            if src == "colonne" and spec["colonne"] not in ch.df_colonnes:
+                logger.error(f"Profil '{ch.profil.nom}' : colonne '{spec['colonne']}' absente du CSV.")
+                sys.exit(2)
+            if src == "libelle":
+                self.motifs[i] = re.compile(spec["motif"], re.IGNORECASE)
+            elif src == "table":
+                self.motifs[i] = [(re.compile(m["motif"], re.IGNORECASE), m["valeur"]) for m in spec["motifs"]]
+            elif src == "dimensions":
+                c = ch.cols
+                if c.longueur is None or c.largeur is None or c.hauteur is None:
+                    logger.error("Source 'dimensions' : colonnes longueur/largeur/hauteur introuvables.")
+                    sys.exit(2)
+            elif src == "classe_resistance":
+                self.classe = {
+                    "inclure": spec.get("inclure_estimee", False),
+                    "defaut": spec.get("classe_defaut", "C18"),
+                    "par_essence": {
+                        tuple(norm(x).strip() for x in (k.split("|") + [""])[:2]): v
+                        for k, v in dict(spec.get("classes_essence_qualite", {})).items()
+                    },
+                    "par_categorie": {
+                        k.strip().upper(): v for k, v in dict(spec.get("classes_par_categorie", {})).items()
+                    },
+                    "alias": dict(spec.get("alias", {})),
+                }
 
-    def _classe_lue(self, texte: str):
-        return analyser_classe(texte, self.ch.r.rx, self.alias)
+    def extraire(self, ligne: dict, ctx) -> dict | None:
+        attributs: dict = {}
+        for i, spec in enumerate(self.specs):
+            produits = self._sources[spec["source"]](i, spec, ligne, ctx, attributs)
+            if produits is None:
+                return None
+            attributs.update(produits)
+        return attributs
 
-    def essence(self, texte: str) -> str:
-        ess = self.ch.cfg.essences
-        return qualifier_essence(texte, self.ch.r.motifs_essence, ess.couvertes, ess.autre)
-
-    # ── dimensions ──────────────────────────────────────────────────────────────────────────────
-    def _dimensions(self, ligne: dict):
-        """(b_mm, h_mm, L_m) ou None si rejeté."""
+    # ── sources composites ──────────────────────────────────────────────────────────────────────
+    def _s_dimensions(self, i, spec, ligne, ctx, attrs):
+        """(b_mm, h_mm, L_max_m) ou None si rejeté."""
         un, c = self.ch.cfg.unites, self.ch.cols
 
         def en_mm(col: str) -> float:
@@ -110,98 +147,68 @@ class ExtracteurBois:
             # Longueur 0 = article « mère » à longueur variable (déclinaisons « code/400 »)
             self.ch.rejeter("dimensions_nulles", f"(b={b_mm}, h={h_mm}, L={L_m})")
             return None
-        return b_mm, h_mm, L_m
+        return {"b_mm": b_mm, "h_mm": h_mm, "L_max_m": L_m}
 
-    # ── classe de résistance ────────────────────────────────────────────────────────────────────
-    def _classe(self, ligne: dict, ctx):
-        """(classe, dans_libelle, estimee, qualite) ou None si rejeté."""
-        texte, rx = ctx.texte, self.ch.r.rx
+    def _classe_lue(self, texte: str):
+        return analyser_classe(texte, self.ch.r.rx, self.classe["alias"])
+
+    def _s_classe(self, i, spec, ligne, ctx, attrs):
+        """classe, classe_dans_libelle, classe_estimee, qualite ou None si rejeté."""
+        texte, k = ctx.texte, self.classe
         classe, jeton = self._classe_lue(texte)
         if jeton:
             # Un jeton qui ressemble à une classe sans en être une ne doit JAMAIS être remplacé par
             # une classe estimée : rejet explicite (alias dans le TOML si le jeton est légitime).
             self.ch.rejeter("classe_illisible", f"jeton '{jeton}' dans '{texte[:60]}'", niveau="warning")
             return None
+        sortie = {"classe_resistance": classe, "classe_dans_libelle": True, "classe_estimee": False, "qualite": ""}
         if classe:
-            return classe, True, False, ""
+            return sortie
         if self.ch.cols.classe:
             classe, _ = self._classe_lue(str(ligne[self.ch.cols.classe]))
             if classe:
-                return classe, False, False, ""
+                return {**sortie, "classe_resistance": classe, "classe_dans_libelle": False}
 
         # Estimation : essence+qualité > catégorie (branche) > classe par défaut
-        essence_n = norm(self.essence(texte))
-        m_q = rx.qualite.search(texte)
+        essence_n = norm(self._essence(texte))
+        m_q = self.ch.r.rx.qualite.search(texte)
         qualite = m_q.group(1).upper() if m_q else ""
-        classe_est = self.regles_eq.get((essence_n, norm(qualite))) or self.regles_eq.get((essence_n, ""))
-        if not classe_est:
-            for k in ctx.codes:
-                classe_est = next(
-                    (self.defauts_cat[a] for a in self.ch.arbre.ancetres(k) if a in self.defauts_cat), None
-                )
-                if classe_est:
+        estimee = k["par_essence"].get((essence_n, norm(qualite))) or k["par_essence"].get((essence_n, ""))
+        if not estimee:
+            for code in ctx.codes:
+                estimee = next((k["par_categorie"][a] for a in self.ch.arbre.ancetres(code) if a in k["par_categorie"]), None)
+                if estimee:
                     break
-        classe_est = classe_est or (self.p["classe_defaut"] if self.ch.restreint else "")
-        if classe_est and self.p["inclure_classe_estimee"]:
-            return classe_est, False, True, qualite
-        cause = "classe_absente_estimable" if classe_est else "classe_non_detectee"
-        self.ch.rejeter(cause, f"'{texte[:60]}'")
+        estimee = estimee or (k["defaut"] if self.ch.restreint else "")
+        if estimee and k["inclure"]:
+            return {"classe_resistance": estimee, "classe_dans_libelle": False, "classe_estimee": True, "qualite": qualite}
+        self.ch.rejeter("classe_absente_estimable" if estimee else "classe_non_detectee", f"'{texte[:60]}'")
         return None
 
-    def extraire(self, ligne: dict, ctx) -> dict | None:
-        dims = self._dimensions(ligne)
-        if dims is None:
-            return None
-        b_mm, h_mm, L_m = dims
-        classe = self._classe(ligne, ctx)
-        if classe is None:
-            return None
-        classe_res, dans_libelle, estimee, qualite = classe
-
-        anomalie = controler_libelle(ctx.texte, b_mm, h_mm, L_m, self.ch.r.rx, self.ch.cfg.extraction)
+    def _s_controle(self, i, spec, ligne, ctx, attrs):
+        """anomalie : écart libellé / colonnes (rejet ou conservation selon `mode`)."""
+        anomalie = controler_libelle(
+            ctx.texte, attrs["b_mm"], attrs["h_mm"], attrs["L_max_m"], self.ch.r.rx, self.ch.cfg.extraction
+        )
         if anomalie:
-            if self.p["controle_dimensions"] == "exclure":
+            if spec.get("mode", "exclure") == "exclure":
                 self.ch.rejeter("dimensions_incoherentes_libelle", anomalie, niveau="warning")
                 return None
             logger.warning(f"[{ctx.id_produit}] anomalie conservée : {anomalie}")
             self.ch.bilan["anomalie_conservee"] += 1
+        return {"anomalie": anomalie}
 
-        essence = self.essence(ctx.texte)
+    def _essence(self, texte: str) -> str:
+        ess = self.ch.cfg.essences
+        return qualifier_essence(texte, self.ch.r.motifs_essence, ess.couvertes, ess.autre)
+
+    def _s_essence(self, i, spec, ligne, ctx, attrs):
+        essence = self._essence(ctx.texte)
         if essence == self.ch.cfg.essences.autre:
             self.ch.bilan["essence_autre"] += 1
-        return {
-            "essence": essence,
-            "b_mm": b_mm,
-            "h_mm": h_mm,
-            "L_max_m": L_m,
-            "classe_resistance": classe_res,
-            "classe_dans_libelle": dans_libelle,
-            "classe_estimee": estimee,
-            "qualite": qualite,
-            "anomalie": anomalie,
-        }
+        return {"essence": essence}
 
-
-class ExtracteurGenerique:
-    """Attributs déclarés dans le TOML : colonne, motif de libellé, table de motifs ou constante."""
-
-    def __init__(self, ch) -> None:
-        self.ch = ch
-        self.specs = ch.profil.attributs
-        self.motifs: dict[str, object] = {}
-        for spec in self.specs:
-            if spec["source"] == "colonne" and spec["colonne"] not in ch.df_colonnes:
-                logger.error(
-                    f"Profil '{ch.profil.nom}' attribut '{spec['nom']}' : colonne '{spec['colonne']}' absente du CSV."
-                )
-                sys.exit(2)
-            if spec["source"] == "libelle":
-                self.motifs[spec["nom"]] = re.compile(spec["motif"], re.IGNORECASE)
-            elif spec["source"] == "table":
-                self.motifs[spec["nom"]] = [
-                    (re.compile(m["motif"], re.IGNORECASE), m["valeur"]) for m in spec["motifs"]
-                ]
-
+    # ── sources simples ─────────────────────────────────────────────────────────────────────────
     @staticmethod
     def _convertir(brut, type_: str):
         """Convertit vers le type demandé ; None si impossible ou vide."""
@@ -219,7 +226,7 @@ class ExtracteurGenerique:
             return None
         return int(nombre) if type_ == "entier" else nombre
 
-    def _brut(self, spec: dict, ligne: dict, ctx):
+    def _brut(self, i: int, spec: dict, ligne: dict, ctx):
         src = spec["source"]
         if src == "constante":
             return spec["valeur"]
@@ -235,37 +242,28 @@ class ExtracteurGenerique:
                 return vers_mm(v, u, un) / un.facteurs_mm[cible]
             return valeur
         if src == "libelle":
-            m = self.motifs[spec["nom"]].search(ctx.texte)
+            m = self.motifs[i].search(ctx.texte)
             return None if not m else (m.group(1) if m.groups() else m.group(0))
-        for motif, valeur in self.motifs[spec["nom"]]:  # table
+        for motif, valeur in self.motifs[i]:  # table
             if motif.search(ctx.texte):
                 return valeur
         return None
 
-    def extraire(self, ligne: dict, ctx) -> dict | None:
-        attributs: dict = {}
-        for spec in self.specs:
-            type_ = spec.get("type", "texte")
-            valeur = self._convertir(self._brut(spec, ligne, ctx), type_)
-            if valeur is None and spec.get("defaut") not in (None, ""):
-                valeur = self._convertir(spec["defaut"], type_)
-            if valeur is None:
-                if spec.get("requis"):
-                    self.ch.rejeter("attribut_manquant", spec["nom"])
-                    return None
-                attributs[spec["nom"]] = None
-                continue
-            acceptees = spec.get("valeurs_acceptees") or []
-            if acceptees and str(valeur) not in acceptees:
-                self.ch.rejeter("attribut_invalide", f"{spec['nom']}='{valeur}'")
+    def _s_simple(self, i, spec, ligne, ctx, attrs):
+        type_ = spec.get("type", "texte")
+        valeur = self._convertir(self._brut(i, spec, ligne, ctx), type_)
+        if valeur is None and spec.get("defaut") not in (None, ""):
+            valeur = self._convertir(spec["defaut"], type_)
+        if valeur is None:
+            if spec.get("requis"):
+                self.ch.rejeter("attribut_manquant", spec["nom"])
                 return None
-            attributs[spec["nom"]] = valeur
-        return attributs
-
-
-def creer_extracteur(ch):
-    """Extracteur du profil (selon `extracteur` du TOML)."""
-    return {"bois_structure": ExtracteurBois, "generique": ExtracteurGenerique}[ch.profil.extracteur](ch)
+            return {spec["nom"]: None}
+        acceptees = spec.get("valeurs_acceptees") or []
+        if acceptees and str(valeur) not in acceptees:
+            self.ch.rejeter("attribut_invalide", f"{spec['nom']}='{valeur}'")
+            return None
+        return {spec["nom"]: valeur}
 
 
 def nouveau_contexte(**kw) -> SimpleNamespace:
@@ -374,7 +372,7 @@ class _Chargeur:
         self.types_vus: Counter = Counter()
         self.vus: set[str] = set()
         self.ctx = None
-        self.extracteur = creer_extracteur(self)
+        self.extracteur = Extracteur(self)
 
     # ── utilitaires ─────────────────────────────────────────────────────────────────────────────
     def rejeter(self, cause: str, detail: str = "", niveau: str = "debug") -> None:
@@ -412,7 +410,7 @@ class _Chargeur:
                 self.bilan["hors_categorie_structure"] += 1
                 reelles = [k for k in ctx.codes if k in self.arbre]
                 if (
-                    self.profil.est_bois
+                    self.profil.candidats_possibles
                     and reelles
                     and not any(set(self.arbre.ancetres(k)) & self.ignorees for k in reelles)
                     and self._ressemble_structure(ctx.libelle)

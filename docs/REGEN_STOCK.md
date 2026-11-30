@@ -6,7 +6,7 @@ Transforme l'export SAPEG `ALL_PRODUIT_*.csv` en stocks utilisables par le calcu
 |--------|---------|
 | `resultats/stock_enrichi.csv` | Profil `bois_structure` : produits de bois de structure retenus, avec essence, classe, annotations |
 | `resultats/stock_charpente.csv` | Résultat du filtre (`configs_filtre_regen.toml`) : produits retenus et exclus avec la règle violée |
-| un CSV par profil ajouté | ex. `resultats/stock_visserie.csv` (profil `generique`) |
+| un CSV par profil ajouté | ex. `resultats/stock_visserie.csv` |
 
 Lancement : `uv run sapeg-regen-stock regenerer --source "." --filtres configs_filtre_regen.toml --config configs_regen.toml`
 Réglages : [modeles_config.md](../modeles_config.md).
@@ -23,7 +23,7 @@ configs_filtre…toml ──┘                       └─ profil « visserie 
 | Module | Rôle |
 |--------|------|
 | `reglages.py` + `donnees/reglages_defaut.toml` | Profils d'article ; défauts, fusion avec `configs_regen.toml`, validation stricte |
-| `chargeur.py` | Détection et lecture du CSV, périmètre, doublons, disponibilité, famille, identifiant ; extracteurs `ExtracteurBois` (dimensions, classe, essence) et `ExtracteurGenerique` (attributs du TOML) |
+| `chargeur.py` | Détection et lecture du CSV, périmètre, doublons, disponibilité, famille, identifiant ; `Extracteur` : calcule les attributs d'un profil selon ses `[[profil.attribut]]` |
 | `extraction.py` | Briques : arbre des catégories (`donnees/categories_sapeg.csv`), texte, unités, classe, essence, hash |
 | `filtres.py` | Règles de filtre, configuration d'un filtre, application |
 | `sortie.py` | Écriture des CSV, rapports (bilan, rejets, diff, candidates, meta) et garde-fous |
@@ -33,11 +33,11 @@ configs_filtre…toml ──┘                       └─ profil « visserie 
 
 ## Ajouter une famille d'articles (quincaillerie, panneaux…)
 
-1. Ajouter un `[[profil]]` à `configs_regen.toml` (exemple commenté en fin de fichier) : `extracteur = "generique"`, `sortie`, périmètre par `branches_incluses` (codes de `donnees/categories_sapeg.csv`).
+1. Ajouter un `[[profil]]` à `configs_regen.toml` (exemple commenté en fin de fichier) : `nom`, `sortie`, périmètre par `branches_incluses` (codes de `donnees/categories_sapeg.csv`).
 2. Déclarer ses attributs avec des `[[profil.attribut]]` : une colonne du CSV, un motif cherché dans le libellé, une table de motifs ou une constante ; `requis`, `valeurs_acceptees` et `identifiant` pour les contrôles.
 3. Lancer : le profil a ses propres rapports (`bilan_regen_<nom>.csv`…) et son stock. Aucun code à modifier.
 
-Un profil « bois » (logique de classe de résistance, essence, section b×h) n'existe qu'avec l'extracteur `bois_structure` ; ce qui est propre à une autre famille se décrit avec l'extracteur `generique`. Une logique qui ne se décrit pas dans le TOML (un nouveau type de calcul d'attribut) demande un nouvel extracteur dans `chargeur.py` (section extracteurs).
+Il n'y a **qu'un seul type de profil**. Le profil bois utilise les mêmes attributs, avec des **sources composites** qui encapsulent la logique propre au bois : `dimensions` (b, h, L), `classe_resistance` (lecture, estimation), `controle_libelle` et `essence`. Un profil peut les reprendre, ou les mélanger avec des attributs libres (ex. un attribut « traitement » ajouté au bois). Une logique qui ne se décrit avec aucune source demande une nouvelle source dans `chargeur.py` (classe `Extracteur`).
 
 ## Ce que contient l'export SAPEG
 
@@ -54,7 +54,7 @@ L'export n'a pas de colonnes de tri exploitables (constat sur l'export du 2026-1
 1. **Périmètre** : le produit doit avoir une catégorie sous une branche de `branches_incluses` (ou dans `categories`) et aucune sous `branches_exclues`. Les panneaux (ex. « Agencement > Panneau Massif > Lamellé collé ») sont dans une autre branche : exclus d'office.
 2. **Attributs du produit** : `unite_vente` doit être dans `unites_vente_acceptees` ; le premier mot du libellé ne doit pas être dans `types_produit_exclus`.
 3. **Doublon** d'`id_produit` : rejeté.
-4. **Extraction des attributs** par l'extracteur du profil. Pour `bois_structure` :
+4. **Extraction des attributs**, dans l'ordre des `[[profil.attribut]]`. Pour le profil bois :
    - **Dimensions** : lecture avec unité, b = petite dimension, rejet si b, h ou L ≤ 0.
    - **Classe de résistance** : lue dans le libellé (classes C, GL, GT, avec espace ou tiret toléré : « C 24 », « GL-24h » ; les classes feuillus D ne sont **pas** lues, elles confondaient avec des diamètres comme D60). Un jeton qui ressemble à une classe sans être valide (« GL24 », « C14 », « C24M ») est **rejeté** (`classe_illisible`) ; un alias du TOML permet de l'accepter. Sans aucun jeton : classe **estimée** (voir ci-dessous) si `inclure_classe_estimee = true`, sinon rejet.
    - **Cohérence libellé / colonnes** : section « 63x175 » et longueur « L.5,10 m » comparées aux colonnes ; écart → rejet ou `anomalie` selon `controle_dimensions`.

@@ -58,9 +58,8 @@ id_produit_en_double            = 0
 # (quincaillerie…), ajouter un [[profil]] (voir l'exemple commenté en fin de fichier).
 
 [[profil]]
-nom        = "bois_structure"
-extracteur = "bois_structure"                 # b×h×L, classe de résistance, essence
-sortie     = "resultats/stock_enrichi.csv"
+nom    = "bois_structure"
+sortie = "resultats/stock_enrichi.csv"
 
 # ── PÉRIMÈTRE : quelles catégories SAPEG sont du bois de structure ───────────────────────────────
 # Un code désigne la branche ENTIÈRE (le nœud et tous ses descendants, d'après la table des
@@ -80,29 +79,53 @@ branches_exclues = ["CB40002", "CB40005", "CB40006", "CB40007", "CB40011", "CB40
 unites_vente_acceptees = ["u"]                  # écarte les prestations vendues au m3, m2, kg…
 types_produit_exclus   = ["planche", "debit"]   # 1er mot du libellé, sans accent (« Planche brut de sciage », « Débit sur liste »)
 
-# ── CLASSE DE RÉSISTANCE ─────────────────────────────────────────────────────────────────────────
-# Produits sans classe écrite dans le libellé (KVH, tasseaux, contrecollé, pin, chêne…) :
-inclure_classe_estimee = true    # false = exclus ; true = intégrés avec une classe estimée (classe_estimee=True)
-classe_defaut          = "C18"   # bois de charpente non spécifié = déclassé C18
+# ── SORTIE ───────────────────────────────────────────────────────────────────────────────────────
+identifiant = ["b_mm", "h_mm", "classe_resistance", "L_max_m"]   # hash -> id_config_materiau
+colonnes = ["id_produit", "libelle", "essence", "b_mm", "h_mm", "L_max_m",
+  "classe_resistance", "famille", "id_config_materiau", "libelle_config_materiau",
+  "classe_dans_libelle", "classe_estimee", "qualite", "disponible", "stocke", "categories",
+  "anomalie", "fournisseur", "statut_ingestion", "raison_exclusion", "ligne_csv_source", "config_hash"]
+colonnes_filtre = ["id_produit", "libelle", "essence", "b_mm", "h_mm", "L_max_m",
+  "classe_resistance", "famille", "id_config_materiau", "classe_estimee", "disponible",
+  "statut_filtre", "regle_violee", "config_hash"]
 
-# Contrôle libellé / colonnes dimensions. En cas de désaccord : "exclure" ou "avertir" (conserve + colonne anomalie)
-controle_dimensions = "exclure"
+# ── ATTRIBUTS (traités dans l'ordre ; voir donnees/reglages_defaut.toml pour toutes les sources) ──
 
-# Un jeton qui ressemble à une classe mais n'est pas valide (« GL24 », « C14 »…) est REJETÉ
-# (cause classe_illisible), jamais remplacé par une classe estimée. Pour l'accepter, ajouter un alias :
-[profil.alias_classes]
-# "GL24" = "GL24h"
+# Dimensions b, h (mm) et L (m) depuis les colonnes ; b = petite dimension ; rejet si une dimension est nulle.
+[[profil.attribut]]
+source = "dimensions"
 
-[profil.classes_defaut_categories]
-# Classe estimée par catégorie : un code vaut pour toute sa branche (priorité sur classe_defaut).
-# Contrecollé (CB40003) = classe GT (GT24 retenu, à confirmer) ; lamellé collé STRUCTURE (CB40004) = GL24h.
-CB40003 = "GT24"
-CB40004 = "GL24h"
+# Classe de résistance : lue dans le libellé ; un jeton qui ressemble à une classe sans être valide
+# (« GL24 », « C14 »…) est REJETÉ (classe_illisible), jamais remplacé par une classe estimée.
+# Sans classe écrite (KVH, tasseaux, contrecollé, pin, chêne…) : classe estimée si inclure_estimee.
+[[profil.attribut]]
+source          = "classe_resistance"
+inclure_estimee = true    # false = exclus ; true = intégrés avec une classe estimée (classe_estimee=True)
+classe_defaut   = "C18"   # bois de charpente non spécifié = déclassé C18
 
-[profil.classes_essence_qualite]
-# Classe estimée par "essence|qualité" (essence sans accent, qualité vide = toutes) — prioritaire
-# sur les classes par catégorie. Valeurs à confirmer.
-"chene|QP1" = "D24"
+  # Classe estimée par catégorie : un code vaut pour toute sa branche (priorité sur classe_defaut).
+  # Contrecollé (CB40003) = classe GT (GT24 retenu, à confirmer) ; lamellé collé STRUCTURE (CB40004) = GL24h.
+  [profil.attribut.classes_par_categorie]
+  CB40003 = "GT24"
+  CB40004 = "GL24h"
+
+  # Classe estimée par "essence|qualité" (essence sans accent, qualité vide = toutes) — prioritaire
+  # sur les classes par catégorie. Valeurs à confirmer.
+  [profil.attribut.classes_essence_qualite]
+  "chene|QP1" = "D24"
+
+  # Pour accepter un jeton de classe mal écrit :
+  [profil.attribut.alias]
+  # "GL24" = "GL24h"
+
+# Contrôle libellé / colonnes (section et longueur). "exclure" ou "avertir" (conserve + colonne anomalie).
+[[profil.attribut]]
+source = "controle_libelle"
+mode   = "exclure"
+
+# Essence du questionnaire (Épicéa, Douglas, Chêne, Pin, sinon « Autre »), lue dans le libellé.
+[[profil.attribut]]
+source = "essence"
 
 # ── EXEMPLE : ajouter une famille d'articles (quincaillerie) ─────────────────────────────────────
 # Décommenter et adapter. Les attributs se déclarent : une colonne du CSV, un motif cherché dans le
@@ -110,7 +133,6 @@ CB40004 = "GL24h"
 #
 # [[profil]]
 # nom        = "quincaillerie_visserie"
-# extracteur = "generique"
 # sortie     = "resultats/stock_visserie.csv"
 # branches_incluses      = ["CB30068"]            # code de catégorie (voir donnees/categories_sapeg.csv)
 # unites_vente_acceptees = ["u", "bt", "bte"]

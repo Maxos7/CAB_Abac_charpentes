@@ -82,7 +82,7 @@ def run(
 
         ancien = lire_etat_precedent(profil.sortie, srt)
         ecrire_bilan(profil.dossier, profil.nom, bilan, rejets, srt)
-        if profil.est_bois:  # la détection de catégories candidates repose sur des indices « bois »
+        if profil.candidats_possibles:  # la détection de catégories candidates repose sur des indices « bois »
             ecrire_candidates(
                 profil.dossier, profil.nom, candidats, lambda code: arbre.chemin(code) or code, srt
             )

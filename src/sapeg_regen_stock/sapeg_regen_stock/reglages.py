@@ -12,7 +12,7 @@ inexistant est signalé (toutes les erreurs d'un coup) et arrête l'exécution (
 
 Un PROFIL = une famille d'articles (bois de structure, quincaillerie…) : périmètre + attributs +
 sortie. Un produit du stock est un simple dict « champ -> valeur » : champs communs à tout article
-et attributs produits par l'extracteur du profil (« bois_structure » ou « generique »).
+et attributs déclarés par les [[profil.attribut]] du profil.
 """
 
 from __future__ import annotations
@@ -36,13 +36,15 @@ COLONNES_COMMUNES = [
     "id_produit", "libelle", "famille", "categories", "fournisseur",
     "disponible", "stocke", "produit_statut", "ligne_csv_source",
 ]
-# Attributs produits par l'extracteur « bois_structure ».
-CHAMPS_BOIS = [
-    "essence", "b_mm", "h_mm", "L_max_m", "classe_resistance",
-    "classe_dans_libelle", "classe_estimee", "qualite", "anomalie",
-]
-# Colonnes hachées par défaut pour l'identifiant d'un article bois.
-IDENTIFIANT_BOIS = ["b_mm", "h_mm", "classe_resistance", "L_max_m"]
+# Sources simples d'un attribut : un attribut = un nom + d'où vient sa valeur.
+SOURCES_SIMPLES = ("colonne", "libelle", "table", "constante")
+# Sources composites : une brique de logique qui produit PLUSIEURS champs de noms fixes.
+SOURCES_COMPOSITES = {
+    "dimensions": ["b_mm", "h_mm", "L_max_m"],
+    "classe_resistance": ["classe_resistance", "classe_dans_libelle", "classe_estimee", "qualite"],
+    "controle_libelle": ["anomalie"],
+    "essence": ["essence"],
+}
 # Colonnes calculées à l'écriture.
 CHAMPS_CALCULES = [
     "libelle_config_materiau", "statut_ingestion", "raison_exclusion",
@@ -60,8 +62,8 @@ CAUSES_REJET: tuple[str, ...] = (
     "classe_absente_estimable",
     "classe_non_detectee",
     "dimensions_incoherentes_libelle",
-    "attribut_manquant",  # profils « generique » : attribut requis absent
-    "attribut_invalide",  # profils « generique » : valeur hors valeurs_acceptees
+    "attribut_manquant",  # attribut requis absent
+    "attribut_invalide",  # valeur hors valeurs_acceptees
 )
 
 # Compteurs d'alerte qui n'entraînent pas de rejet mais que le mode strict peut rendre bloquants.
@@ -69,7 +71,7 @@ CAUSES_ALERTE: tuple[str, ...] = ("essence_autre", "anomalie_conservee")
 
 CAUSES_CONNUES: tuple[str, ...] = CAUSES_REJET + CAUSES_ALERTE
 
-EXTRACTEURS = ("bois_structure", "generique")
+
 
 
 @dataclass
@@ -77,10 +79,9 @@ class Profil:
     """Profil validé et complété de ses valeurs par défaut."""
 
     nom: str
-    extracteur: str
     sortie: Path
-    cfg: dict          # réglages du profil (périmètre, attribution…) — accès par attribut
-    attributs: list    # attributs déclarés (extracteur générique)
+    cfg: dict          # réglages du profil (périmètre, identifiant, colonnes…) — accès par attribut
+    attributs: list    # [[profil.attribut]] : sources des attributs
     controles: dict    # garde-fous : [controles] commun surchargé par [profil.controles]
     identifiant: list[str]
     colonnes: list[str]
@@ -92,46 +93,38 @@ class Profil:
         return self.sortie.parent
 
     @property
-    def est_bois(self) -> bool:
-        return self.extracteur == "bois_structure"
+    def candidats_possibles(self) -> bool:
+        """La détection des catégories candidates repose sur la lecture d'une classe de résistance."""
+        return any(a["source"] == "classe_resistance" for a in self.attributs)
 
 
-def champs_attributs(extracteur: str, attributs: list) -> list[str]:
-    """Noms des attributs que l'extracteur ajoute à l'enregistrement."""
-    return list(CHAMPS_BOIS) if extracteur == "bois_structure" else [a["nom"] for a in attributs]
+def champs_attributs(attributs: list) -> list[str]:
+    """Noms des champs que les attributs ajoutent à l'enregistrement."""
+    champs: list[str] = []
+    for a in attributs:
+        champs += SOURCES_COMPOSITES[a["source"]] if a["source"] in SOURCES_COMPOSITES else [a["nom"]]
+    return champs
 
 
-def construire_profil(cfg_profil: dict, controles: dict, srt) -> Profil:
-    """Complète un profil validé : identifiant, colonnes et champs par défaut."""
-    ext = cfg_profil["extracteur"]
+def construire_profil(cfg_profil: dict, controles: dict) -> Profil:
+    """Complète un profil validé : colonnes et champs par défaut."""
     attributs = list(cfg_profil.get("attribut", []))
-    noms = champs_attributs(ext, attributs)
-    identifiant = list(cfg_profil["identifiant"]) or (list(IDENTIFIANT_BOIS) if ext == "bois_structure" else [])
+    noms = champs_attributs(attributs)
+    identifiant = list(cfg_profil["identifiant"])
     avec_id = ["id_config_materiau"] if identifiant else []
     champs = COLONNES_COMMUNES + noms + avec_id
 
-    if cfg_profil["colonnes"]:
-        colonnes = list(cfg_profil["colonnes"])
-    elif ext == "bois_structure":
-        colonnes = list(srt.colonnes_stock_enrichi)
-    else:
-        colonnes = (
-            ["id_produit", "libelle", "famille"] + noms + avec_id
-            + ["disponible", "stocke", "categories", "fournisseur", "statut_ingestion",
-               "ligne_csv_source", "config_hash"]
-        )
-    if cfg_profil["colonnes_filtre"]:
-        colonnes_filtre = list(cfg_profil["colonnes_filtre"])
-    elif ext == "bois_structure":
-        colonnes_filtre = list(srt.colonnes_filtre)
-    else:
-        colonnes_filtre = (
-            ["id_produit", "libelle"] + noms + avec_id
-            + ["disponible", "statut_filtre", "regle_violee", "config_hash"]
-        )
+    colonnes = list(cfg_profil["colonnes"]) or (
+        ["id_produit", "libelle", "famille"] + noms + avec_id
+        + ["disponible", "stocke", "categories", "fournisseur", "statut_ingestion",
+           "ligne_csv_source", "config_hash"]
+    )
+    colonnes_filtre = list(cfg_profil["colonnes_filtre"]) or (
+        ["id_produit", "libelle"] + noms + avec_id
+        + ["disponible", "statut_filtre", "regle_violee", "config_hash"]
+    )
     return Profil(
         nom=cfg_profil["nom"],
-        extracteur=ext,
         sortie=Path(cfg_profil["sortie"]),
         cfg=cfg_profil,
         attributs=attributs,
@@ -150,8 +143,7 @@ REGLAGES_PAR_DEFAUT = Path(__file__).parent / "donnees" / "reglages_defaut.toml"
 # Tables dont les clés sont libres (l'utilisateur en ajoute) : chemin pointé, indices de profil retirés.
 _TABLES_LIBRES = {"unites.facteurs_mm", "unites.defaut_par_prefixe", "controles.rejet_max_pct"}
 # Tables libres à l'intérieur d'un [[profil]].
-_TABLES_LIBRES_PROFIL = {"classes_defaut_categories", "classes_essence_qualite", "alias_classes", "controles"}
-_SOURCES = ("colonne", "libelle", "table", "constante")
+_TABLES_LIBRES_PROFIL = {"controles"}
 _TYPES_ATTRIBUT = ("texte", "nombre", "entier")
 
 
@@ -310,13 +302,6 @@ def _valider_commun(cfg: Section, err: list[str]) -> tuple[Section, list]:
             err.append(f"mappage_colonnes.{k} : texte attendu")
 
     srt = cfg.sortie
-    champs_bois = COLONNES_COMMUNES + CHAMPS_BOIS + ["id_config_materiau"] + CHAMPS_CALCULES
-    for nom in ("colonnes_stock_enrichi", "colonnes_filtre"):
-        err += [
-            f"sortie.{nom} : colonne inconnue '{c}' (disponibles : {champs_bois})"
-            for c in srt[nom]
-            if c not in champs_bois
-        ]
     try:
         srt.format_libelle_config.format(b=1.0, h=1.0, classe="C24", L=1.0)
     except (KeyError, IndexError, ValueError) as e:
@@ -335,42 +320,98 @@ def _codes_existent(arbre: Arbre, nom: str, codes, err: list[str]) -> None:
     err += [f"{nom} : code '{c}' absent de la table des catégories" for c in codes if c.strip() not in arbre]
 
 
-def _valider_attribut(a: Any, ou: str, noms_vus: set[str], err: list[str]) -> None:
+_CLES_SIMPLES = {"source", "nom", "type", "requis", "defaut", "valeurs_acceptees"}
+_CLES_PAR_SOURCE = {
+    "colonne": {"colonne", "unite_cible"},
+    "libelle": {"motif"},
+    "table": {"motifs"},
+    "constante": {"valeur"},
+    "dimensions": set(),
+    "classe_resistance": {"inclure_estimee", "classe_defaut", "classes_par_categorie",
+                          "classes_essence_qualite", "alias"},
+    "controle_libelle": {"mode"},
+    "essence": set(),
+}
+_OBLIGATOIRE = {"colonne": "colonne", "libelle": "motif", "table": "motifs", "constante": "valeur"}
+
+
+def _valider_attribut(a: Any, ou: str, vus: dict, ctx: dict, err: list[str]) -> None:
+    """Valide un [[profil.attribut]]. vus : champs déjà produits ; ctx : rx, cfg, arbre."""
     if not isinstance(a, dict):
         err.append(f"{ou} : table attendue")
         return
-    cles = {"nom", "source", "type", "requis", "defaut", "valeurs_acceptees", "colonne",
-            "unite_cible", "motif", "motifs", "valeur"}
-    err += [f"{ou} : clé inconnue '{k}'" for k in a if k not in cles]
-    nom, src = a.get("nom"), a.get("source")
-    if not isinstance(nom, str) or not nom:
-        err.append(f"{ou} : 'nom' obligatoire")
-    elif nom in noms_vus or nom in COLONNES_COMMUNES or nom == "id_config_materiau":
-        err.append(f"{ou} : nom d'attribut '{nom}' déjà utilisé")
-    else:
-        noms_vus.add(nom)
-    if src not in _SOURCES:
-        err.append(f"{ou} : source '{src}' inconnue (attendues : {list(_SOURCES)})")
+    src = a.get("source")
+    toutes = list(SOURCES_SIMPLES) + list(SOURCES_COMPOSITES)
+    if src not in toutes:
+        err.append(f"{ou} : source '{src}' inconnue (attendues : {toutes})")
         return
-    if a.get("type", "texte") not in _TYPES_ATTRIBUT:
-        err.append(f"{ou} : type '{a.get('type')}' inconnu (attendus : {list(_TYPES_ATTRIBUT)})")
-    if "requis" in a and not isinstance(a["requis"], bool):
-        err.append(f"{ou} : requis = true ou false attendu")
-    if "valeurs_acceptees" in a and not (
-        isinstance(a["valeurs_acceptees"], list) and all(isinstance(x, str) for x in a["valeurs_acceptees"])
-    ):
-        err.append(f"{ou} : valeurs_acceptees = liste de textes attendue")
-    obligatoire = {"colonne": "colonne", "libelle": "motif", "table": "motifs", "constante": "valeur"}[src]
-    if obligatoire not in a:
-        err.append(f"{ou} : source '{src}' exige '{obligatoire}'")
-    if src == "libelle" and isinstance(a.get("motif"), str):
-        _compiler(a["motif"], f"{ou}.motif", err)
-    if src == "table":
-        for j, m in enumerate(a.get("motifs", []), start=1):
-            if not isinstance(m, dict) or set(m) != {"motif", "valeur"}:
-                err.append(f'{ou}.motifs #{j} : table {{ motif = "…", valeur = "…" }} attendue')
-            elif isinstance(m["motif"], str):
-                _compiler(m["motif"], f"{ou}.motifs #{j}", err)
+    composite = src in SOURCES_COMPOSITES
+    permises = _CLES_PAR_SOURCE[src] | {"source"} | (set() if composite else _CLES_SIMPLES)
+    err += [f"{ou} : clé inconnue '{k}' pour la source '{src}'" for k in a if k not in permises]
+
+    # champs produits : uniques dans le profil
+    produits = SOURCES_COMPOSITES[src] if composite else [a.get("nom")]
+    if not composite and (not isinstance(a.get("nom"), str) or not a.get("nom")):
+        err.append(f"{ou} : 'nom' obligatoire")
+        return
+    for champ in produits:
+        if champ in vus or champ in COLONNES_COMMUNES or champ == "id_config_materiau":
+            err.append(f"{ou} : le champ '{champ}' est déjà produit ({vus.get(champ, 'champ commun')})")
+        vus[champ] = ou
+
+    if not composite:
+        if a.get("type", "texte") not in _TYPES_ATTRIBUT:
+            err.append(f"{ou} : type '{a.get('type')}' inconnu (attendus : {list(_TYPES_ATTRIBUT)})")
+        if "requis" in a and not isinstance(a["requis"], bool):
+            err.append(f"{ou} : requis = true ou false attendu")
+        if "valeurs_acceptees" in a and not (
+            isinstance(a["valeurs_acceptees"], list) and all(isinstance(x, str) for x in a["valeurs_acceptees"])
+        ):
+            err.append(f"{ou} : valeurs_acceptees = liste de textes attendue")
+        if _OBLIGATOIRE[src] not in a:
+            err.append(f"{ou} : source '{src}' exige '{_OBLIGATOIRE[src]}'")
+        if src == "libelle" and isinstance(a.get("motif"), str):
+            _compiler(a["motif"], f"{ou}.motif", err)
+        if src == "table":
+            for j, m in enumerate(a.get("motifs", []), start=1):
+                if not isinstance(m, dict) or set(m) != {"motif", "valeur"}:
+                    err.append(f'{ou}.motifs #{j} : table {{ motif = "…", valeur = "…" }} attendue')
+                elif isinstance(m["motif"], str):
+                    _compiler(m["motif"], f"{ou}.motifs #{j}", err)
+        return
+
+    # sources composites
+    if src in ctx["composites_vus"]:
+        err.append(f"{ou} : la source '{src}' ne peut apparaître qu'une fois par profil")
+    ctx["composites_vus"].add(src)
+    if src == "controle_libelle":
+        if "dimensions" not in ctx["composites_vus"]:
+            err.append(f"{ou} : 'controle_libelle' doit venir APRÈS un attribut de source 'dimensions'")
+        if a.get("mode", "exclure") not in ("exclure", "avertir"):
+            err.append(f"{ou} : mode 'exclure' ou 'avertir' attendu (reçu '{a.get('mode')}')")
+    if src == "classe_resistance":
+        rx, cfg, arbre = ctx["rx"], ctx["cfg"], ctx["arbre"]
+
+        def classe_valide(v: Any, nom: str) -> None:
+            if not isinstance(v, str) or not (rx["classes_valides"] and rx["classes_valides"].match(v)):
+                err.append(f"{ou} {nom} : classe de résistance invalide '{v}' (ex. C24, D24, GL24h, GT24)")
+
+        if "inclure_estimee" in a and not isinstance(a["inclure_estimee"], bool):
+            err.append(f"{ou} : inclure_estimee = true ou false attendu")
+        classe_valide(a.get("classe_defaut", "C18"), "classe_defaut")
+        for cle in ("classes_par_categorie", "classes_essence_qualite", "alias"):
+            if cle in a and not isinstance(a[cle], dict):
+                err.append(f"{ou} : {cle} = table attendue")
+        essences = {norm(m["nom"]) for m in cfg.essences.motifs if isinstance(m, dict) and "nom" in m}
+        for k, v in dict(a.get("classes_par_categorie", {})).items():
+            classe_valide(v, f"classes_par_categorie.{k}")
+        _codes_existent(arbre, f"{ou} classes_par_categorie", list(dict(a.get("classes_par_categorie", {}))), err)
+        for k, v in dict(a.get("classes_essence_qualite", {})).items():
+            classe_valide(v, f"classes_essence_qualite.'{k}'")
+            if norm(k.split("|")[0]).strip() not in essences:
+                err.append(f"{ou} classes_essence_qualite.'{k}' : essence absente de essences.motifs")
+        for k, v in dict(a.get("alias", {})).items():
+            classe_valide(v, f"alias.'{k}'")
 
 
 def _valider_profils(
@@ -397,8 +438,6 @@ def _valider_profils(
         elif p.nom in noms:
             err.append(f"{ou} : nom déjà utilisé")
         noms.add(p.nom)
-        if p.extracteur not in EXTRACTEURS:
-            err.append(f"{ou} : extracteur '{p.extracteur}' inconnu (attendus : {list(EXTRACTEURS)})")
         if not p.sortie:
             err.append(f"{ou} : 'sortie' obligatoire (chemin du CSV enrichi)")
         elif p.sortie in sorties:
@@ -407,7 +446,6 @@ def _valider_profils(
 
         for cle in ("branches_incluses", "branches_exclues", "categories"):
             _codes_existent(arbre, f"{ou} {cle}", p[cle], err)
-        _codes_existent(arbre, f"{ou} classes_defaut_categories", p.classes_defaut_categories, err)
 
         ctl = _en_section(_fusion(cfg.controles, dict(p.controles)))
         err_ctl: list[str] = []
@@ -417,35 +455,16 @@ def _valider_profils(
         ctl["mots_structure"] = [norm(m) for m in ctl["mots_structure"]]
         _codes_existent(arbre, f"{ou} controles.branches_candidates_ignorees", ctl["branches_candidates_ignorees"], err)
 
-        if p.extracteur == "bois_structure":
-            def classe_valide(v: str, nom_: str) -> None:
-                if rx["classes_valides"] and not rx["classes_valides"].match(str(v)):
-                    err.append(f"{ou} {nom_} : classe de résistance invalide '{v}' (ex. C24, D24, GL24h, GT24)")
-
-            if p.controle_dimensions not in ("exclure", "avertir"):
-                err.append(f"{ou} controle_dimensions : 'exclure' ou 'avertir' (reçu '{p.controle_dimensions}')")
-            classe_valide(p.classe_defaut, "classe_defaut")
-            for k, v in p.classes_defaut_categories.items():
-                classe_valide(v, f"classes_defaut_categories.{k}")
-            for k, v in p.alias_classes.items():
-                classe_valide(v, f"alias_classes.'{k}'")
-            essences = {norm(m["nom"]) for m in cfg.essences.motifs if isinstance(m, dict) and "nom" in m}
-            for k, v in p.classes_essence_qualite.items():
-                classe_valide(v, f"classes_essence_qualite.'{k}'")
-                if norm(k.split("|")[0]).strip() not in essences:
-                    err.append(f"{ou} classes_essence_qualite.'{k}' : essence absente de essences.motifs")
-            if p["attribut"]:
-                err.append(f"{ou} : [[profil.attribut]] réservé à l'extracteur 'generique'")
-        elif p.extracteur == "generique":
-            if not p["attribut"]:
-                err.append(f"{ou} : un profil 'generique' exige au moins un [[profil.attribut]]")
-            vus: set[str] = set()
-            for j, a in enumerate(p["attribut"], start=1):
-                _valider_attribut(a, f"{ou} attribut {j}", vus, err)
+        if not p["attribut"]:
+            err.append(f"{ou} : au moins un [[profil.attribut]] est requis")
+        vus: dict = {}
+        ctx = {"rx": rx, "cfg": cfg, "arbre": arbre, "composites_vus": set()}
+        for j, a in enumerate(p["attribut"], start=1):
+            _valider_attribut(a, f"{ou} attribut {j}", vus, ctx, err)
 
         if len(err) > n_err:
             continue
-        profil = construire_profil(p, ctl, cfg.sortie)
+        profil = construire_profil(p, ctl)
         champs_ok = set(profil.champs) | set(CHAMPS_CALCULES)
         for cle, cols in (("colonnes", profil.colonnes), ("colonnes_filtre", profil.colonnes_filtre)):
             err += [

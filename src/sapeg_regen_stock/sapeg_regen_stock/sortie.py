@@ -30,7 +30,7 @@ from sapeg_regen_stock.reglages import CAUSES_REJET, Profil
 def ligne_produit(produit: dict, profil: Profil, srt, empreinte: str) -> dict:
     """Toutes les valeurs disponibles pour un produit retenu (le TOML choisit les colonnes)."""
     ligne = dict(produit)
-    if profil.est_bois:
+    if all(k in produit for k in ("b_mm", "h_mm", "classe_resistance", "L_max_m")):
         ligne["libelle_config_materiau"] = srt.format_libelle_config.format(
             b=produit["b_mm"], h=produit["h_mm"], classe=produit["classe_resistance"], L=produit["L_max_m"]
         )
