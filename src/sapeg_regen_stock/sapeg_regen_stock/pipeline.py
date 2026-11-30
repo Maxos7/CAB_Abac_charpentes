@@ -1,232 +1,129 @@
 """Pipeline complet sapeg_regen_stock (EF-021).
 
-Orchestration :
-    1. Détection du fichier stock le plus récent
-    2. Chargement du CSV (utf-8, sep=|)
-    3. Dérivation (id_config_materiau + propriétés mécaniques via abac_charpente_vectoriser.ec5.proprietes)
-    4. Écriture stock_enrichi.csv (toujours, UTF-8, sep=;, écrasement)
-    5. Pour chaque ConfigFiltre : filtrage + écriture CSV dédié (écrasement)
-    6. Retourne {filtre.nom: Path(filtre.sortie), ...}
+Le CSV SAPEG est lu une fois, puis chaque profil d'article (voir profils.py) est traité :
 
-IMPORTANT : aucun import depuis abac_charpente_vectoriser.ec5 / ec0 / ec1 / moteur / sortie (Constitution IV).
-Les propriétés mécaniques sont importées depuis abac_charpente_vectoriser.ec5.proprietes uniquement
-pour la dérivation — ce module SAPEG DOIT rester indépendant du calcul EC5.
+    1. Chargement et attribution des valeurs (chargeur) → produits, bilan, rejets, candidats
+    2. Rapports du profil (bilan, rejets, catégories candidates) — toujours écrits
+    3. Filtrage (calculé avant toute écriture)
+    4. Garde-fous : violation dans un profil → AUCUN stock écrasé, code de sortie 3
+    5. Écriture du stock enrichi et des CSV de filtre de chaque profil, écart avec l'exécution précédente
+
+IMPORTANT : aucun import depuis abac_charpente_vectoriser (Constitution IV — couplage faible).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
 from loguru import logger
 
-from sapeg_regen_stock.modeles import (
-    ConfigFiltre,
-    ConfigIngestion,
-    ProduitStock,
-    ProduitValide,
+from sapeg_regen_stock.chargeur import charger_profil, detecter_fichier_stock, lire_stock
+from sapeg_regen_stock.extraction import Arbre
+from sapeg_regen_stock.filtres import filtrer_stock
+from sapeg_regen_stock.reglages import Reglages
+from sapeg_regen_stock.sortie import (
+    comparer,
+    ecrire_bilan,
+    ecrire_candidates,
+    ecrire_csv_filtre,
+    ecrire_meta,
+    ecrire_stock_enrichi,
+    lire_etat_precedent,
+    verifier_garde_fous,
+    verifier_strict,
 )
-from sapeg_regen_stock.detecteur import detecter_fichier_stock
-from sapeg_regen_stock.chargeur import charger_stock
-from sapeg_regen_stock.derivateur import hash_id_materiau, enrichir_produit
 
 
 def run(
     source: Path | str,
-    filtres: list[ConfigFiltre],
+    reglages: Reglages,
     stock_enrichi_path: Path | None = None,
-    config_ingestion: ConfigIngestion | None = None,
 ) -> dict[str, Path]:
-    """Pipeline complet : détection → chargement → enrichissement → filtrage.
+    """Pipeline complet : détection → chargement → filtrage → écriture, pour chaque profil.
 
     Paramètres :
-        source            : répertoire (auto-détection) ou chemin direct du CSV stock
-        filtres           : liste de ConfigFiltre (chaque filtre génère un CSV)
-        stock_enrichi_path: chemin du CSV enrichi global (défaut : stock_enrichi.csv)
-        config_ingestion  : paramètres d'ingestion (encodage, séparateur, mappage…)
-                            Si None, les valeurs par défaut sont utilisées.
+        source             : répertoire (auto-détection) ou chemin direct du CSV stock
+        reglages           : réglages validés (charger_reglages) ; contiennent profils et filtres
+        stock_enrichi_path : remplace la sortie du profil, s'il n'y en a qu'un
 
-    Retourne :
-        dict {filtre.nom: Path(filtre.sortie)} pour chaque filtre traité.
+    Retourne : {filtre.nom: Path(filtre.sortie)} pour chaque filtre traité.
+    Lève SystemExit(3) si un garde-fou est violé (aucun stock écrasé).
     """
+    cfg = reglages.cfg
+    profils = list(reglages.profils)
+    if stock_enrichi_path is not None:
+        if len(profils) == 1:
+            profils[0] = dataclasses.replace(profils[0], sortie=Path(stock_enrichi_path))
+        else:
+            logger.warning("--stock-enrichi ignoré : plusieurs profils (chaque profil a sa propre sortie)")
+
     source = Path(source)
-
-    if config_ingestion is None:
-        config_ingestion = ConfigIngestion()
-
-    # 1. Détection du fichier stock
-    if source.is_file():
-        fichier_stock = source
-    else:
-        fichier_stock = detecter_fichier_stock(source, pattern=config_ingestion.pattern_fichier)
-
-    # 2. Chargement
-    produits_stock = charger_stock(fichier_stock, config_ingestion)
-
-    if not produits_stock:
-        logger.warning("Aucun produit chargé depuis le fichier stock.")
-
-    # 3. Enrichissement — calcul id_config_materiau
-    produits_valides: list[ProduitValide] = []
-    produits_exclus_derivation: list[dict] = []
-
-    for produit in produits_stock:
-        try:
-            _id = hash_id_materiau(
-                produit.b_mm, produit.h_mm, produit.classe_resistance, produit.L_max_m
-            )
-            pv = enrichir_produit(produit, _id)
-            produits_valides.append(pv)
-        except Exception as e:
-            logger.warning(
-                f"AVERTISSEMENT [{produit.id_produit}] : échec dérivation — {e}"
-            )
-            produits_exclus_derivation.append(
-                {
-                    "id_produit": produit.id_produit,
-                    "raison": str(e),
-                    "ligne_csv": produit.ligne_csv_source,
-                }
-            )
-
-    # 4. Écriture stock_enrichi.csv
-    if stock_enrichi_path is None:
-        stock_enrichi_path = fichier_stock.parent / "stock_enrichi.csv"
-    else:
-        stock_enrichi_path = Path(stock_enrichi_path)
-
-    _ecrire_stock_enrichi(
-        produits_valides, produits_exclus_derivation, stock_enrichi_path
+    fichier_stock = (
+        source if source.is_file() else detecter_fichier_stock(source, pattern=cfg.ingestion.pattern_fichier)
     )
+    df, cols, bilan_lecture = lire_stock(fichier_stock, reglages)
+    arbre = Arbre.charger(cfg.ingestion.fichier_categories)
+    srt = cfg.sortie
 
-    # 5. Filtrage + écriture CSV par filtre
-    résultats: dict[str, Path] = {}
-    if filtres:
-        from sapeg_regen_stock.filtre import filtrer_stock
+    # 1-3. Chargement, rapports et filtrage de chaque profil (rien d'écrit sauf les rapports)
+    traites = []
+    violations: list[str] = []
+    for profil in profils:
+        bilan: Counter = Counter(bilan_lecture)
+        rejets: list[dict] = []
+        candidats: dict[str, dict] = {}
+        produits = charger_profil(df, cols, reglages, profil, bilan, rejets, candidats)
+        if not produits:
+            logger.warning(f"[{profil.nom}] aucun produit chargé depuis le fichier stock.")
 
-        for filtre in filtres:
-            valides, exclus = filtrer_stock(produits_valides, filtre)
-            _ecrire_csv_filtre(valides, exclus, filtre)
-            résultats[filtre.nom] = Path(filtre.sortie)
+        ancien = lire_etat_precedent(profil.sortie, srt)
+        ecrire_bilan(profil.dossier, profil.nom, bilan, rejets, srt)
+        if profil.est_bois:  # la détection de catégories candidates repose sur des indices « bois »
+            ecrire_candidates(
+                profil.dossier, profil.nom, candidats, lambda code: arbre.chemin(code) or code, srt
+            )
 
-    return résultats
+        filtrages = [
+            (f, *filtrer_stock(produits, f)) for f in reglages.filtres if f.profil == profil.nom
+        ]
+        ctl = profil.controles
+        v = verifier_garde_fous(bilan, ctl) + verifier_strict(bilan, ctl)
+        v += [
+            f"filtre '{f.nom}' : {len(retenus)} produit(s) retenu(s) "
+            f"< minimum {ctl['filtre_retenus_min']} (filtre_retenus_min)"
+            for f, retenus, _ in filtrages
+            if len(retenus) < ctl["filtre_retenus_min"]
+        ]
+        violations += [f"[{profil.nom}] {m}" for m in v]
+        traites.append((profil, produits, filtrages, bilan, ancien))
 
+    # 4. Garde-fous : en cas de violation, aucun stock n'est écrasé (code 3)
+    if violations:
+        logger.error("GARDE-FOU(S) VIOLÉ(S) — stocks NON régénérés (fichiers précédents conservés) :")
+        for m in violations:
+            logger.error(f"  - {m}")
+        logger.error(f"Voir bilan_regen_<profil>.csv et rejets_regen_<profil>.csv dans {profils[0].dossier}")
+        sys.exit(3)
 
-def _ecrire_stock_enrichi(
-    valides: list[ProduitValide],
-    exclus_derivation: list[dict],
-    chemin: Path,
-) -> None:
-    """Écrit stock_enrichi.csv (UTF-8, sep=;, écrasement)."""
-    lignes = []
-
-    for pv in valides:
-        lignes.append(
-            {
-                "id_produit": pv.id_produit,
-                "libelle": pv.libelle,
-                "essence": pv.essence,
-                "b_mm": pv.b_mm,
-                "h_mm": pv.h_mm,
-                "L_max_m": pv.L_max_m,
-                "classe_resistance": pv.classe_resistance,
-                "famille": pv.famille,
-                "id_config_materiau": pv.id_config_materiau,
-                "libelle_config_materiau": f"{int(pv.b_mm)}x{int(pv.h_mm)} {pv.classe_resistance} L={pv.L_max_m}m",
-                "classe_dans_libelle": pv.classe_dans_libelle,  # True = classe visible dans libellé ; False = estimée depuis mots-clés ou code article
-                "disponible": pv.disponible,
-                "fournisseur": pv.fournisseur,
-                "statut_ingestion": "valide",
-                "raison_exclusion": "",
-                "ligne_csv_source": pv.ligne_csv_source,
-            }
+    # 5. Écriture, puis écart avec l'exécution précédente
+    resultats: dict[str, Path] = {}
+    bilans: dict[str, Counter] = {}
+    diffs: dict[str, dict[str, int]] = {}
+    for profil, produits, filtrages, bilan, ancien in traites:
+        ecrire_stock_enrichi(produits, profil, srt, reglages.empreinte)
+        for filtre, retenus, exclus in filtrages:
+            ecrire_csv_filtre(retenus, exclus, filtre, profil, srt, reglages.empreinte)
+            resultats[filtre.nom] = Path(filtre.sortie)
+        nouveau = pd.read_csv(
+            profil.sortie, sep=srt.separateur, encoding=srt.encodage, dtype=str, keep_default_na=False
         )
-
-    for ex in exclus_derivation:
-        lignes.append(
-            {
-                "id_produit": ex["id_produit"],
-                "libelle": None,
-                "essence": None,
-                "b_mm": None,
-                "h_mm": None,
-                "L_max_m": None,
-                "classe_resistance": None,
-                "famille": None,
-                "id_config_materiau": None,
-                "libelle_config_materiau": None,
-                "classe_dans_libelle": None,
-                "disponible": None,
-                "fournisseur": None,
-                "statut_ingestion": "exclu_derivation",
-                "raison_exclusion": ex["raison"],
-                "ligne_csv_source": ex["ligne_csv"],
-            }
+        diffs[profil.nom] = comparer(
+            ancien, nouveau, profil.dossier, profil.nom, srt.diff_ignorer, srt
         )
-
-    df = pd.DataFrame(lignes)
-    try:
-        chemin.parent.mkdir(parents=True, exist_ok=True)
-        df.to_csv(chemin, sep=";", encoding="utf-8", index=False)
-        logger.info(
-            f"stock_enrichi.csv écrit : {len(valides)} valides, {len(exclus_derivation)} exclus"
-        )
-    except Exception as e:
-        logger.error(f"Impossible d'écrire stock_enrichi.csv : {e}")
-        sys.exit(4)
-
-
-def _ecrire_csv_filtre(
-    valides: list[ProduitValide],
-    exclus: list,
-    filtre: ConfigFiltre,
-) -> None:
-    """Écrit le CSV de sortie d'un filtre (UTF-8, sep=;, écrasement)."""
-    from sapeg_regen_stock.modeles import ProduitExclu
-
-    lignes = []
-    for pv in valides:
-        lignes.append(
-            {
-                "id_produit": pv.id_produit,
-                "libelle": pv.libelle,
-                "essence": pv.essence,
-                "b_mm": pv.b_mm,
-                "h_mm": pv.h_mm,
-                "L_max_m": pv.L_max_m,
-                "classe_resistance": pv.classe_resistance,
-                "famille": pv.famille,
-                "id_config_materiau": pv.id_config_materiau,
-                "disponible": pv.disponible,
-                "statut_filtre": "retenu",
-                "regle_violee": "",
-            }
-        )
-    for ex in exclus:
-        lignes.append(
-            {
-                "id_produit": ex.id_produit,
-                "libelle": None,
-                "essence": None,
-                "b_mm": None,
-                "h_mm": None,
-                "L_max_m": None,
-                "classe_resistance": None,
-                "famille": None,
-                "id_config_materiau": None,
-                "disponible": None,
-                "statut_filtre": "exclu",
-                "regle_violee": ex.regle_violee,
-            }
-        )
-
-    df = pd.DataFrame(lignes)
-    chemin = Path(filtre.sortie)
-    try:
-        chemin.parent.mkdir(parents=True, exist_ok=True)
-        df.to_csv(chemin, sep=";", encoding="utf-8", index=False)
-        logger.info(f"Filtre '{filtre.nom}' : {len(valides)} retenus -> {chemin}")
-    except Exception as e:
-        logger.error(f"Impossible d'écrire {chemin} : {e}")
-        sys.exit(4)
+        bilans[profil.nom] = bilan
+    ecrire_meta(profils[0].dossier, fichier_stock, reglages.empreinte, bilans, diffs)
+    return resultats

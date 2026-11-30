@@ -1,0 +1,203 @@
+# reglages_defaut.toml — VALEURS PAR DÉFAUT de tous les réglages de sapeg-regen-stock.
+#
+# Ce fichier est livré avec l'application. Il joue deux rôles :
+#   1. il fournit la valeur par défaut de chaque réglage ;
+#   2. il définit la liste des réglages autorisés : une clé absente de ce fichier est refusée
+#      (sauf dans les tables libres signalées « table libre »).
+#
+# configs_regen.toml ne contient que ce qui DIFFÈRE de ces défauts (les valeurs y remplacent
+# celles d'ici ; les listes sont remplacées en bloc, les tables sont fusionnées clé par clé).
+#
+# Organisation : sections COMMUNES à tous les articles (lecture du CSV, colonnes, unités,
+# extractions, garde-fous, sorties) puis PROFILS D'ARTICLE ([[profil]]) : un profil = une famille
+# d'articles (bois de structure, quincaillerie…) avec son périmètre, ses attributs et sa sortie.
+
+# ── Lecture du fichier SAPEG ─────────────────────────────────────────────────────────────────────
+[ingestion]
+encodage           = "latin-1"
+separateur         = "|"
+pattern_fichier    = "ALL_PRODUIT_*.csv"
+fichier_categories = ""    # vide = table des catégories livrée avec l'application
+
+# ── Colonnes du CSV : nom interne = nom de colonne dans le CSV ───────────────────────────────────
+# Vide ("") = détection automatique parmi [alias_colonnes]. Une colonne indiquée ici qui n'existe
+# pas dans le CSV arrête l'exécution ; les colonnes facultatives absentes sont simplement ignorées.
+[mappage_colonnes]
+code_article  = ""
+designation   = ""
+famille       = ""
+disponibilite = ""
+longueur      = ""
+largeur       = ""   # épaisseur = petite dimension (b)
+hauteur       = ""   # largeur   = grande dimension (h)
+classe        = ""
+fournisseur   = ""
+categories    = "produit_categories"      # codes de catégorie séparés par « @ »
+unite_vente   = "produit_unite_vente"
+statut        = "produit_statut"
+stocke        = "produit_logotype"        # recoupement « en stock »
+
+# Candidats de détection automatique si la colonne n'est pas indiquée ci-dessus.
+[alias_colonnes]
+code_article  = ["produit_code_article", "Code article", "code_article", "CODE_ARTICLE", "Reference"]
+designation   = ["produit_libelle", "Désignation", "designation", "Designation"]
+famille       = ["Famille", "famille"]
+disponibilite = ["produit_commandable", "Disponibilité", "disponibilite", "Disponibilite"]
+longueur      = ["produit_longueur", "Longueur", "longueur", "LONGUEUR", "L_max"]
+largeur       = ["produit_epaisseur", "Largeur", "largeur", "LARGEUR", "b_mm"]
+hauteur       = ["produit_largeur", "Hauteur", "hauteur", "HAUTEUR", "h_mm"]
+classe        = ["Classe", "classe", "CLASSE", "Classe_resistance", "produit_mots_cles"]
+fournisseur   = ["produit_nom_fournisseur", "Fournisseur", "fournisseur", "FOURNISSEUR"]
+
+# ── Unités ───────────────────────────────────────────────────────────────────────────────────────
+[unites]
+suffixe_colonne = "_unite"   # colonne d'unité d'une colonne X : « X_unite » (ex. produit_longueur_unite)
+defaut          = "mm"       # unité si aucune colonne d'unité et aucun préfixe reconnu
+
+[unites.facteurs_mm]         # table libre : unité = facteur de conversion vers le millimètre
+mm = 1.0
+cm = 10.0
+m  = 1000.0
+
+[unites.defaut_par_prefixe]  # table libre : préfixe de colonne = unité par défaut
+produit_ = "cm"
+
+# ── Extraction dans les libellés (expressions régulières, insensibles à la casse) ────────────────
+[extraction]
+# Section « 63x175 » : deux groupes = les deux dimensions (mm).
+regex_dimensions = '(\d+(?:[.,]\d+)?)\s*[xX*]\s*(\d+(?:[.,]\d+)?)'
+# Longueur « L.5,10 m » : un groupe = la longueur (m).
+regex_longueur   = '\bL\.?\s*(\d+(?:[.,]\d+)?)\s*m\b'
+# Qualité commerciale « QP1 » : un groupe.
+regex_qualite    = '\b(Q[PBSC]\d|Q\d)\b'
+# Jeton qui RESSEMBLE à une classe : 3 groupes = préfixe (C|GL|GT), nombre, suffixe.
+regex_jeton_classe = '(?<![A-Za-z0-9])(GL|GT|C)\s?-?\s?(\d{2})([A-Za-z]*)(?![A-Za-z0-9])(?!\s?[xX*]\s?\d)'
+# Tolérances du contrôle libellé / colonnes.
+tolerance_section_mm = 1.5
+tolerance_longueur_m = 0.05
+
+# ── Classes de résistance (profils « bois_structure ») ───────────────────────────────────────────
+[classes]
+# Classes ACCEPTÉES quand elles sont lues dans un libellé (résineux C, lamellé GL, GT ; les classes
+# feuillus D ne sont pas lues : elles confondaient avec des diamètres D60, D20…).
+lisibles = '^(C1[6-9]|C2[0-9]|C3[0-5]|C40|GL2[4-9][hc]|GL3[0-6][hc]|GT1[8-9]|GT2[0-4])$'
+# Classes VALIDES comme réglage (classe par défaut, estimées, alias) : EN 338 et EN 14080.
+valides  = '^(C(1[4-9]|[2-4]\d|50)|D(18|24|30|35|40|50|60|70)|GL(2[0-9]|3[0-6])[hc]|GT(1[8-9]|2[0-4]))$'
+
+# ── Essences (profils « bois_structure ») ────────────────────────────────────────────────────────
+[essences]
+# Essences du questionnaire : toute autre essence reconnue ou non devient « autre ».
+# Liste vide = toute essence reconnue est conservée.
+couvertes = []
+autre     = "Autre"
+# Motifs testés DANS L'ORDRE (le premier qui correspond gagne) : motif (regex) -> essence.
+motifs = [
+  { motif = 'sapin[\s/\-]*[eé]pic[eé]a', nom = "Épicéa" },
+  { motif = '[eé]pic[eé]a[\s/\-]*sapin', nom = "Épicéa" },
+  { motif = '\bsapin\b',                  nom = "Sapin" },
+  { motif = '\b[eé]pic[eé]a\b',           nom = "Épicéa" },
+  { motif = '\bdouglas\b',                nom = "Douglas" },
+  { motif = '\bpin\s+sylvestre\b',        nom = "Pin" },
+  { motif = '\bpin\s+maritime\b',         nom = "Pin" },
+  { motif = '\bpin\s+laricio\b',          nom = "Pin" },
+  { motif = '\bm[eé]l[eè]ze\b',           nom = "Mélèze" },
+  { motif = '\bch[eê]ne\b',               nom = "Chêne" },
+  { motif = '\bh[eê]tre\b',               nom = "Hêtre" },
+  { motif = '\bpeuplier\b',               nom = "Peuplier" },
+  { motif = '\bch[aâ]taignier\b',         nom = "Châtaignier" },
+  { motif = '\bfr[eê]ne\b',               nom = "Frêne" },
+  { motif = '\brobinier\b',               nom = "Robinier" },
+  { motif = '\baulne\b',                  nom = "Aulne" },
+  { motif = '\bbouleau\b',                nom = "Bouleau" },
+  { motif = '\bpin\b',                    nom = "Pin" },
+]
+
+# ── Disponibilité ────────────────────────────────────────────────────────────────────────────────
+[disponibilite]
+valeurs_vraies = ["disponible", "oui", "yes", "true", "1"]   # valeurs de la colonne « disponibilite »
+prefixe_stocke = "ok_stocke"                                  # début de valeur de la colonne « stocke »
+
+# ── Identifiant d'article (hash des colonnes choisies par le profil) ─────────────────────────────
+[id_materiau]
+prefixe      = "MAT_"
+longueur_hex = 8
+
+# ── Garde-fous d'exécution (communs ; un profil peut les surcharger dans [profil.controles]) ─────
+[controles]
+mode_strict          = false
+causes_bloquantes    = ["classe_illisible", "dimensions_non_numeriques", "id_produit_en_double",
+                        "dimensions_incoherentes_libelle", "anomalie_conservee", "essence_autre",
+                        "attribut_manquant", "attribut_invalide"]
+produits_charges_min = 0
+rejet_total_max_pct  = 100.0
+filtre_retenus_min   = 1
+branches_candidates_ignorees = []
+# Mots (sans accent) qui font ressembler un libellé à du bois de structure (rapport des catégories candidates).
+mots_structure = ["charpente", "chevron", "solive", "madrier", "poutre", "ossature", "kvh",
+                  "lamelle", "contrecolle", "tasseaux", "poteau", "bois massif", "pannes", "panne "]
+
+[controles.rejet_max_pct]                    # table libre : cause = pourcentage maximum
+
+# ── Fichiers de sortie ───────────────────────────────────────────────────────────────────────────
+[sortie]
+encodage   = "utf-8"
+separateur = ";"
+# Colonnes ignorées par la comparaison avec l'exécution précédente (diff_regen_<profil>.csv).
+diff_ignorer = ["config_hash", "ligne_csv_source"]
+# Libellé de configuration matériau ; champs : b, h (mm), classe, L (m).
+format_libelle_config = "{b:g}x{h:g} {classe} L={L}m"
+# Colonnes PAR DÉFAUT du profil « bois_structure » (un profil peut définir les siennes).
+# Colonnes disponibles pour ce profil :
+#   id_produit libelle essence b_mm h_mm L_max_m classe_resistance famille id_config_materiau
+#   libelle_config_materiau classe_dans_libelle classe_estimee qualite disponible stocke categories
+#   anomalie fournisseur statut_ingestion raison_exclusion ligne_csv_source config_hash
+colonnes_stock_enrichi = ["id_produit", "libelle", "essence", "b_mm", "h_mm", "L_max_m",
+  "classe_resistance", "famille", "id_config_materiau", "libelle_config_materiau",
+  "classe_dans_libelle", "classe_estimee", "qualite", "disponible", "stocke", "categories",
+  "anomalie", "fournisseur", "statut_ingestion", "raison_exclusion", "ligne_csv_source", "config_hash"]
+# Colonnes par défaut des CSV de filtre (statut_filtre, regle_violee, config_hash en fin).
+colonnes_filtre = ["id_produit", "libelle", "essence", "b_mm", "h_mm", "L_max_m",
+  "classe_resistance", "famille", "id_config_materiau", "classe_estimee", "disponible",
+  "statut_filtre", "regle_violee", "config_hash"]
+
+# ══ PROFILS D'ARTICLE ════════════════════════════════════════════════════════════════════════════
+# Modèle de chaque [[profil]] : toutes les clés autorisées avec leur valeur par défaut.
+#   extracteur = "bois_structure" : sections b×h×L, classe de résistance, essence (logique bois)
+#   extracteur = "generique"      : attributs déclarés par [[profil.attribut]] (quincaillerie, etc.)
+[profil_defaut]
+nom        = ""
+extracteur = "generique"
+sortie     = ""                # CSV du stock enrichi de ce profil (obligatoire)
+# Périmètre : un code désigne la branche ENTIÈRE (nœud + descendants dans la table des catégories).
+branches_incluses      = []
+branches_exclues       = []
+categories             = []    # codes de catégories individuelles (sans descendants) ajoutés au périmètre
+unites_vente_acceptees = []    # valeurs acceptées de la colonne « unite_vente » ; vide = pas de contrôle
+types_produit_exclus   = []    # premier mot du libellé, sans accent
+mots_exclus_libelle    = []    # sous-chaînes (sans accent) n'importe où dans le libellé — à éviter
+# Identifiant d'article : colonnes hachées ; vide = défaut de l'extracteur (bois : b_mm, h_mm,
+# classe_resistance, L_max_m ; générique : aucun identifiant).
+identifiant = []
+# Colonnes de sortie ; vide = défaut (bois : [sortie].colonnes_* ; générique : colonnes communes + attributs).
+colonnes        = []
+colonnes_filtre = []
+# Attribution « bois_structure » :
+inclure_classe_estimee = false
+classe_defaut          = "C18"
+controle_dimensions    = "exclure"   # "exclure" | "avertir"
+
+[profil_defaut.classes_defaut_categories]   # table libre : code de catégorie = classe
+[profil_defaut.classes_essence_qualite]     # table libre : "essence|qualité" = classe
+[profil_defaut.alias_classes]               # table libre : "jeton" = classe
+[profil_defaut.controles]                   # table libre : surcharge des garde-fous communs
+
+# Attributs d'un profil « generique » : [[profil.attribut]], une table par attribut.
+#   nom        nom de la colonne produite                       (obligatoire)
+#   source     "colonne" | "libelle" | "table" | "constante"    (obligatoire)
+#   type       "texte" (défaut) | "nombre" | "entier"
+#   requis     true : produit rejeté si l'attribut est absent (cause attribut_manquant)
+#   defaut     valeur si absente ; valeurs_acceptees : liste ; hors liste = rejet (attribut_invalide)
+#   colonne    (source "colonne") colonne du CSV ; unite_cible : convertit vers cette unité ([unites])
+#   motif      (source "libelle") regex ; le groupe 1 (sinon le texte entier) est la valeur
+#   motifs     (source "table") liste { motif = "regex", valeur = "…" }, le premier qui correspond gagne
+#   valeur     (source "constante")

@@ -47,7 +47,13 @@ def cli() -> None:
     "-c",
     type=click.Path(exists=False, path_type=Path),
     default=None,
-    help="Chemin vers configs_regen.toml (ingestion + mappage colonnes).",
+    help="Chemin vers configs_regen.toml (réglages ; seules les différences avec les défauts).",
+)
+@click.option(
+    "--strict",
+    is_flag=True,
+    default=False,
+    help="Mode strict : les causes listées dans [controles] causes_bloquantes arrêtent l'exécution.",
 )
 @click.option(
     "--verbose",
@@ -61,6 +67,7 @@ def regenerer(
     filtres: Path | None,
     stock_enrichi: Path | None,
     config: Path | None,
+    strict: bool,
     verbose: bool,
 ) -> None:
     """Filtre et enrichit le fichier stock SAPEG.
@@ -69,69 +76,32 @@ def regenerer(
         0 — Succès
         1 — Erreur de configuration
         2 — Colonnes manquantes dans le CSV stock
+        3 — Garde-fou violé (stock existant non écrasé)
         4 — Erreur d'écriture fichier de sortie
     """
     try:
         from sapeg_regen_stock.pipeline import run
-        from sapeg_regen_stock.modeles import ConfigFiltre, ConfigIngestion
+        from sapeg_regen_stock.reglages import ConfigError, charger_reglages
 
-        # Chargement configs_regen.toml
-        config_ingestion = ConfigIngestion()
-        if config is not None and config.exists():
-            try:
-                import tomllib
+        if config is not None and not config.exists():
+            click.echo(f"AVERTISSEMENT : {config} introuvable — réglages par défaut utilisés.", err=True)
+        if filtres is not None and not filtres.exists():
+            click.echo(f"AVERTISSEMENT : {filtres} introuvable — aucun filtre appliqué.", err=True)
+        try:
+            reglages = charger_reglages(config, filtres)
+        except ConfigError as e:
+            click.echo(f"ERREUR de configuration ({len(e.erreurs)}) :\n{e}", err=True)
+            sys.exit(1)
+        if strict:
+            reglages.cfg.controles["mode_strict"] = True
 
-                with open(config, "rb") as f:
-                    donnees_regene = tomllib.load(f)
-                bloc_ingestion = donnees_regene.get("ingestion", {})
-                mappage = donnees_regene.get("mappage_colonnes", {})
-                config_ingestion = ConfigIngestion(
-                    encodage=bloc_ingestion.get("encodage", config_ingestion.encodage),
-                    separateur=bloc_ingestion.get("separateur", config_ingestion.separateur),
-                    pattern_fichier=bloc_ingestion.get("pattern_fichier", config_ingestion.pattern_fichier),
-                    mappage_colonnes={k: str(v) for k, v in mappage.items()},
-                )
-            except Exception as e:
-                click.echo(f"ERREUR configs_regen.toml : {e}", err=True)
-                sys.exit(1)
-        elif config is not None:
-            click.echo(
-                f"AVERTISSEMENT : {config} introuvable — configuration par défaut utilisée.",
-                err=True,
-            )
+        dict_résultats = run(source, reglages, stock_enrichi)
 
-        # Chargement des filtres
-        liste_filtres: list[ConfigFiltre] = []
-        if filtres is not None and filtres.exists():
-            try:
-                import tomllib
-
-                with open(filtres, "rb") as f:
-                    donnees = tomllib.load(f)
-                for bloc in donnees.get("filtre", []):
-                    liste_filtres.append(ConfigFiltre(**bloc))
-            except Exception as e:
-                click.echo(f"ERREUR configs_filtre_regen.toml : {e}", err=True)
-                sys.exit(1)
-        elif filtres is not None:
-            click.echo(
-                f"AVERTISSEMENT : {filtres} introuvable — aucun filtre appliqué.",
-                err=True,
-            )
-
-        # Résolution stock_enrichi
-        stock_enrichi_path = stock_enrichi
-
-        # Appel pipeline
-        dict_résultats = run(source, liste_filtres, stock_enrichi_path, config_ingestion)
-
-        # Rapport FR sur stdout
         click.echo("Enrichissement terminé.")
         for nom, chemin in dict_résultats.items():
             click.echo(f"  Filtre '{nom}' -> {chemin}")
-
         if not dict_résultats:
-            click.echo("  (aucun filtre defini -- seul stock_enrichi.csv genere)")
+            click.echo("  (aucun filtre défini — seul le stock enrichi est généré)")
 
     except SystemExit:
         raise

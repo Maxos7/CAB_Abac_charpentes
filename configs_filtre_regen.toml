@@ -8,13 +8,13 @@ description = "Produits charpente bois massif C24 avec dimensions structurelles"
 
   [[filtre.regles]]
   type   = "egal"
-  champ  = "produit_statut"
+  champ  = "disponible"
   valeur = 1
 
   [[filtre.regles]]
   type    = "liste"
   champ   = "classe_resistance"
-  valeurs = ["C24", "GL24h", "GT24"]
+  valeurs = ["C18", "C24", "D24", "GL24h", "GT24"]
 
   [[filtre.regles]]
   type  = "plage"

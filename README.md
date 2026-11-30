@@ -76,8 +76,10 @@ uv run abac-vect --toml-calcul configs_calcul_vect.toml --verbose
 ## `sapeg-regen-stock`
 
 ```
-uv run sapeg-regen-stock regenerer --source "." --filtres "configs_filtre_regen.toml" --stock-enrichi "resultats/stock_enrichi.csv"
+uv run sapeg-regen-stock regenerer --source "." --filtres "configs_filtre_regen.toml" --stock-enrichi "resultats/stock_enrichi.csv" --config "configs_regen.toml"
 ```
+
+Règles de tri, attribution de l'essence et de la classe, mise à jour de la table des catégories : [docs/REGEN_STOCK.md](docs/REGEN_STOCK.md).
 
 ---
 

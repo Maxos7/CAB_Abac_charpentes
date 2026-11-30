@@ -7,51 +7,141 @@ Le .toml et un standard d'écriture texte ou un enssemble de paramétre est déc
 
 Suit ci dessous, pour chaque fichier .toml, les groupement de paramétre, leur paramétre, et leux valeurs possible !
 
-# `configs_regen.toml` — Ingestion stock SAPEG
+# `configs_regen.toml` — Réglages du regen stock SAPEG
 
-## `[ingestion]`
+## Principe : un fichier de défauts + un fichier de différences
 
-| Paramètre | Type | Obligatoire | Défaut | Notes |
-|-----------|------|:-----------:|--------|-------|
-| `encodage` | str | Non | `"latin-1"` | Tout encodage Python valide |
-| `separateur` | str | Non | `"\|"` | Délimiteur de colonnes CSV |
-| `pattern_fichier` | str | Non | `"ALL_PRODUIT_*.csv"` | Glob — fichier le plus récent sélectionné |
+- **`src/sapeg_regen_stock/sapeg_regen_stock/donnees/reglages_defaut.toml`** (livré avec l'application) contient la valeur par défaut de **tous** les réglages. C'est aussi la liste des réglages autorisés : une clé absente de ce fichier est refusée avec un message (« voulez-vous dire … ? »).
+- **`configs_regen.toml`** ne contient que ce qui **diffère** des défauts, plus les `[[profil]]`.
+- Les valeurs de `configs_regen.toml` remplacent celles des défauts ; les **listes** sont remplacées en bloc, les **tables** sont fusionnées clé par clé.
+- Au démarrage, tout est validé (toutes les erreurs d'un coup, code de sortie 1) : clé ou section inconnue, mauvais type, expression régulière invalide, classe de résistance invalide, essence inconnue, code de catégorie absent de la table, cause inconnue, colonne de sortie inexistante, type de règle ou champ de filtre inexistant.
 
-## `[mappage_colonnes]`
+## Sections communes à tous les articles
 
-Convention : `nom_interne = "nom_réel_dans_le_csv"`. Les clés omises sont auto-détectées.
+| Section | Rôle | Réglages principaux |
+|---------|------|---------------------|
+| `[ingestion]` | Lecture du CSV SAPEG | `encodage`, `separateur`, `pattern_fichier`, `fichier_categories` (vide = table livrée) |
+| `[mappage_colonnes]` | Nom interne = colonne du CSV | `code_article`, `designation`, `famille`, `disponibilite`, `longueur`, `largeur`, `hauteur`, `classe`, `fournisseur`, `categories`, `unite_vente`, `statut`, `stocke`. Vide = détection par `[alias_colonnes]`. Colonne mappée absente du CSV : arrêt (sauf `categories`, `unite_vente`, `statut`, `stocke`, ignorées si absentes) |
+| `[alias_colonnes]` | Candidats de détection automatique | une liste de noms par champ |
+| `[unites]` | Unités des dimensions | `suffixe_colonne` (`_unite`), `defaut`, tables libres `facteurs_mm` (unité → mm) et `defaut_par_prefixe` (`produit_ = "cm"`) |
+| `[extraction]` | Expressions régulières des libellés | `regex_dimensions`, `regex_longueur`, `regex_qualite`, `regex_jeton_classe`, `tolerance_section_mm`, `tolerance_longueur_m` |
+| `[classes]` | Classes de résistance | `lisibles` (acceptées dans un libellé), `valides` (acceptées comme réglage) |
+| `[essences]` | Essences | `couvertes` (essences du questionnaire), `autre`, `motifs` (liste ordonnée `{ motif, nom }`) |
+| `[disponibilite]` | Disponibilité | `valeurs_vraies` (colonne « disponibilite »), `prefixe_stocke` (colonne « stocke ») |
+| `[id_materiau]` | Identifiant d'article | `prefixe`, `longueur_hex` |
+| `[sortie]` | Fichiers de sortie | `encodage`, `separateur`, `diff_ignorer`, `format_libelle_config`, `colonnes_stock_enrichi`, `colonnes_filtre` (défauts du profil bois) |
+| `[controles]` | Garde-fous communs | voir ci-dessous |
 
-| Clé interne | Obligatoire dans CSV | Description |
-|-------------|:--------------------:|-------------|
-| `code_article` | **Oui** | Identifiant unique du produit |
-| `designation` | Non | Libellé commercial |
-| `famille` | Non | Famille produit |
-| `disponibilite` | Non | Disponibilité/commandabilité |
-| `longueur` | Non | Longueur commerciale max (converti en m) |
-| `largeur` | Non | Largeur b (converti en mm) |
-| `hauteur` | Non | Hauteur h (converti en mm) |
-| `classe` | Non | Classe de résistance EN 338 / EN 14080 |
-| `fournisseur` | Non | Nom du fournisseur |
+### `[controles]`
+
+Si un garde-fou est violé, **aucun stock n'est écrasé** (code de sortie 3) ; les rapports sont écrits.
+
+| Paramètre | Type | Défaut | Notes |
+|-----------|------|--------|-------|
+| `mode_strict` | bool | `false` | `true` (ou option `--strict`) : toute cause de `causes_bloquantes` présente arrête l'exécution |
+| `causes_bloquantes` | liste | voir défauts | Causes du bilan rendues bloquantes par le mode strict |
+| `produits_charges_min` | entier | `0` | Nombre minimum de produits chargés (par profil) |
+| `rejet_total_max_pct` | nombre 0–100 | `100` | % maximum de rejets parmi les produits du périmètre |
+| `filtre_retenus_min` | entier | `1` | Chaque filtre doit retenir au moins ce nombre de produits |
+| `branches_candidates_ignorees` | liste de codes | `[]` | Branches connues comme non concernées, exclues du rapport des catégories candidates |
+| `mots_structure` | liste | voir défauts | Mots (sans accent) qui font ressembler un libellé à du bois de structure |
+
+`[controles.rejet_max_pct]` : `cause = pourcentage`, maximum par cause parmi les produits du périmètre. Causes connues : `branche_exclue`, `unite_vente_non_acceptee`, `type_produit_exclu`, `dimensions_non_numeriques`, `dimensions_nulles`, `id_produit_en_double`, `classe_illisible`, `classe_absente_estimable`, `classe_non_detectee`, `dimensions_incoherentes_libelle`, `attribut_manquant`, `attribut_invalide`, `essence_autre`, `anomalie_conservee`.
+
+## `[[profil]]` — une famille d'articles
+
+Un profil = une famille d'articles (bois de structure, quincaillerie…) avec son périmètre, ses attributs et sa sortie. Ajouter une famille = ajouter un `[[profil]]`, sans toucher au code. Le CSV SAPEG est lu une fois ; chaque profil le parcourt ; chaque profil écrit son propre stock enrichi et ses propres rapports.
+
+| Paramètre | Type | Défaut | Notes |
+|-----------|------|--------|-------|
+| `nom` | texte | — | **Obligatoire**, unique. Suffixe des rapports et lien des filtres |
+| `extracteur` | texte | `"generique"` | `"bois_structure"` (b×h×L, classe de résistance, essence) ou `"generique"` (attributs déclarés) |
+| `sortie` | texte | — | **Obligatoire**, unique : CSV du stock enrichi |
+| `branches_incluses` | liste de codes | `[]` | Un code désigne la **branche entière** (nœud + descendants dans la table des catégories). Liste vide = pas de restriction |
+| `branches_exclues` | liste de codes | `[]` | Branches retirées du périmètre (prioritaire sur `branches_incluses`) |
+| `categories` | liste de codes | `[]` | Catégories individuelles (sans descendants) ajoutées au périmètre |
+| `unites_vente_acceptees` | liste | `[]` | Valeurs acceptées de la colonne `unite_vente` ; vide = pas de contrôle |
+| `types_produit_exclus` | liste | `[]` | Premier mot du libellé, sans accent et en minuscules |
+| `mots_exclus_libelle` | liste | `[]` | Sous-chaînes cherchées n'importe où dans le libellé — à éviter, préférer les attributs ci-dessus |
+| `identifiant` | liste | `[]` | Champs hachés pour `id_config_materiau`. Vide : bois = `b_mm, h_mm, classe_resistance, L_max_m` ; générique = pas d'identifiant |
+| `colonnes`, `colonnes_filtre` | liste | `[]` | Colonnes de sortie. Vide : bois = `[sortie]` ; générique = colonnes communes + attributs |
+| `[profil.controles]` | table | `{}` | Surcharge des garde-fous communs pour ce profil |
+
+Un code absent de la table des catégories arrête l'exécution avec un message.
+
+### Profil `bois_structure` : attribution
+
+| Paramètre | Type | Défaut | Notes |
+|-----------|------|--------|-------|
+| `inclure_classe_estimee` | bool | `false` | Produit sans classe dans le libellé : exclu (`false`) ou intégré avec une classe estimée et `classe_estimee = True` (`true`) |
+| `classe_defaut` | texte | `"C18"` | Classe estimée si aucune règle plus précise |
+| `controle_dimensions` | texte | `"exclure"` | Libellé ≠ colonnes (tolérances de `[extraction]`) : `exclure`, ou `avertir` (ligne conservée, colonne `anomalie`) |
+
+- `[profil.classes_defaut_categories]` : `CODE = "classe"`, classe estimée propre à une branche (priorité sur `classe_defaut`). Un code vaut pour tous ses descendants.
+- `[profil.classes_essence_qualite]` : `"essence|qualité" = "classe"` (essence sans accent, minuscules ; qualité vide = toutes), prioritaire sur les catégories.
+- `[profil.alias_classes]` : `"jeton" = "classe"` pour accepter un jeton mal écrit (`"GL24" = "GL24h"`). Un jeton qui ressemble à une classe sans être valide est **rejeté** (`classe_illisible`), jamais remplacé par une classe estimée.
+
+Priorité des classes estimées : essence+qualité, puis catégorie (branche), puis `classe_defaut`.
+
+### Profil `generique` : `[[profil.attribut]]`
+
+Un profil `generique` déclare ses attributs, un par table `[[profil.attribut]]` :
+
+| Clé | Notes |
+|-----|-------|
+| `nom` | **Obligatoire**. Nom de la colonne produite (unique, ≠ colonnes communes) |
+| `source` | **Obligatoire** : `colonne`, `libelle`, `table` ou `constante` |
+| `type` | `texte` (défaut), `nombre` ou `entier` |
+| `requis` | `true` : produit rejeté si l'attribut est absent (`attribut_manquant`) |
+| `defaut` | Valeur utilisée si l'attribut est absent |
+| `valeurs_acceptees` | Liste ; une valeur hors liste rejette le produit (`attribut_invalide`) |
+| `colonne` | (source `colonne`) colonne du CSV ; `unite_cible` convertit vers cette unité (`[unites]`) |
+| `motif` | (source `libelle`) expression régulière ; le groupe 1 (sinon le texte entier) est la valeur |
+| `motifs` | (source `table`) liste `{ motif = "regex", valeur = "…" }` ; le premier qui correspond gagne |
+| `valeur` | (source `constante`) |
 
 ```toml
-[ingestion]
-encodage        = "latin-1"
-separateur      = "|"
-pattern_fichier = "ALL_PRODUIT_*.csv"
+[[profil]]
+nom        = "visserie"
+extracteur = "generique"
+sortie     = "resultats/stock_visserie.csv"
+branches_incluses = ["CB20224"]
+identifiant = ["type_article", "diametre_mm", "longueur_mm"]
 
-[mappage_colonnes]
-code_article  = "produit_code_article"
-designation   = "produit_libelle"
-famille       = "Famille"
-disponibilite = "produit_commandable"
-longueur      = "produit_longueur"
-largeur       = "produit_epaisseur"
-hauteur       = "produit_largeur"
-classe        = "produit_mots_cles"
-fournisseur   = "produit_nom_fournisseur"
+  [[profil.attribut]]
+  nom = "type_article"
+  source = "table"
+  requis = true
+  motifs = [ { motif = '^vis\b', valeur = "Vis" }, { motif = 'boulon', valeur = "Boulon" } ]
+
+  [[profil.attribut]]
+  nom = "diametre_mm"
+  source = "libelle"
+  motif = '(\d+(?:[.,]\d+)?)\s*[xX*]'
+  type = "nombre"
 ```
 
----
+Exemple bois :
+
+```toml
+[[profil]]
+nom        = "bois_structure"
+extracteur = "bois_structure"
+sortie     = "resultats/stock_enrichi.csv"
+branches_incluses      = ["CB30001", "CB30002", "CB50179"]
+branches_exclues       = ["CB40005", "CB40006", "CB40011"]
+unites_vente_acceptees = ["u"]
+types_produit_exclus   = ["planche", "debit"]
+inclure_classe_estimee = true
+classe_defaut          = "C18"
+
+[profil.classes_defaut_categories]
+CB40003 = "GT24"          # contrecollé
+CB40004 = "GL24h"         # lamellé collé structure
+
+[profil.classes_essence_qualite]
+"chene|QP1" = "D24"
+```
 
 # `configs_filtre_regen.toml` — Filtres stock
 
@@ -62,6 +152,7 @@ fournisseur   = "produit_nom_fournisseur"
 | `nom` | str | **Oui** | — | Identifiant unique |
 | `sortie` | str | **Oui** | — | Chemin du CSV filtré en sortie |
 | `description` | str | Non | `""` | Texte libre |
+| `profil` | str | Non | premier profil | Profil dont le filtre s'applique ; les règles portent sur les champs de ce profil |
 
 ---
 

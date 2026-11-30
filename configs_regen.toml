@@ -1,20 +1,136 @@
-# configs_regen.toml — Ingestion stock SAPEG
-# Référence complète : modeles_config.md
-# CLI : uv run sapeg-regen-stock regenerer -s data/sapeg/ --config configs_regen.toml
+# configs_regen.toml — Réglages du regen stock SAPEG
+# Ne contient que ce qui DIFFÈRE des valeurs par défaut (donnees/reglages_defaut.toml, qui liste
+# aussi tous les réglages possibles). Référence : modeles_config.md et docs/REGEN_STOCK.md.
+# CLI : uv run sapeg-regen-stock regenerer -s . -f configs_filtre_regen.toml -c configs_regen.toml
+
+# ══ COMMUN À TOUS LES ARTICLES ═══════════════════════════════════════════════════════════════════
 
 [ingestion]
 encodage        = "latin-1"
 separateur      = "|"
 pattern_fichier = "ALL_PRODUIT_*.csv"
+# Arborescence des catégories : donnees/categories_sapeg.csv dans l'application (remplacer le fichier
+# pour la mettre à jour). Décommenter pour utiliser un autre fichier :
+# fichier_categories = "chemin/vers/categories.csv"
 
 [mappage_colonnes]
 # Format SAPEG standard (ALL_PRODUIT_*.csv, dimensions en cm, préfixe "produit_")
 code_article  = "produit_code_article"
 designation   = "produit_libelle"
-famille       = "Famille"
-disponibilite = "produit_statut"
+famille       = "produit_categories"   # codes CBxxxxx (pas de libellé famille dans le CSV)
+disponibilite = "produit_commandable"  # = 1 fait foi (recoupé avec produit_logotype)
 longueur      = "produit_longueur"
 largeur       = "produit_epaisseur"
 hauteur       = "produit_largeur"
-classe        = "produit_mots_cles"
 fournisseur   = "produit_nom_fournisseur"
+
+# Essences du questionnaire (A Épicéa, B Douglas, C Chêne, D Pin, E Autre) : chaque produit bois reçoit
+# obligatoirement l'une d'elles ; toute essence non reconnue = "Autre". Les motifs de reconnaissance
+# sont dans donnees/reglages_defaut.toml ([essences].motifs).
+[essences]
+couvertes = ["Épicéa", "Douglas", "Chêne", "Pin"]
+
+# ── GARDE-FOUS D'EXÉCUTION (communs ; un profil peut les surcharger dans [profil.controles]) ──────
+# Si l'un d'eux est violé, AUCUN stock n'est écrasé (code de sortie 3) ; les rapports
+# bilan_regen_<profil>.csv, rejets_regen_<profil>.csv et categories_candidates_<profil>.csv sont
+# écrits à côté du stock enrichi.
+[controles]
+mode_strict          = false    # true (ou --strict) : les causes_bloquantes arrêtent l'exécution
+produits_charges_min = 150      # moins de produits chargés = export SAPEG ou réglage cassé
+rejet_total_max_pct  = 35       # % maximum de rejets parmi les produits du périmètre
+filtre_retenus_min   = 20       # chaque filtre doit retenir au moins ce nombre de produits
+
+# Branches connues comme NON structure : exclues du rapport categories_candidates, qui ne signale
+# alors que les catégories hors périmètre aux libellés ressemblant au profil (nouveauté ?).
+#   Agencement, Aménagement ext./int., Couverture, Paysage, Plaque de plâtre, Quincaillerie,
+#   Menuiseries ext./int., Bardage bois
+branches_candidates_ignorees = ["CB10005", "CB10010", "CB10015", "CB10045", "CB10100", "CB10105",
+                                "CB10115", "CB10090", "CB10095", "CB20059"]
+
+[controles.rejet_max_pct]       # % maximum par cause, parmi les produits du périmètre
+classe_illisible                = 5
+dimensions_incoherentes_libelle = 5
+dimensions_nulles               = 10
+id_produit_en_double            = 0
+
+# ══ PROFILS D'ARTICLE ════════════════════════════════════════════════════════════════════════════
+# Un [[profil]] = une famille d'articles : périmètre, attributs, sortie. Pour ajouter une famille
+# (quincaillerie…), ajouter un [[profil]] (voir l'exemple commenté en fin de fichier).
+
+[[profil]]
+nom        = "bois_structure"
+extracteur = "bois_structure"                 # b×h×L, classe de résistance, essence
+sortie     = "resultats/stock_enrichi.csv"
+
+# ── PÉRIMÈTRE : quelles catégories SAPEG sont du bois de structure ───────────────────────────────
+# Un code désigne la branche ENTIÈRE (le nœud et tous ses descendants, d'après la table des
+# catégories). Une sous-catégorie ajoutée plus tard par SAPEG est donc prise en compte seule.
+#   CB30001 = Bois > Charpente et panneaux de structure > Bois Collé (BMA, contrecollé, lamellé collé)
+#   CB30002 = Bois > Charpente et panneaux de structure > Charpente (charpente, chevron, ossature, traité à cœur)
+#   CB50179 = Bois > Plot - Avivé > Pièces équarries > Feuillus > Chêne
+# Les panneaux (ex. « Agencement > Panneau Massif > Lamellé collé ») sont dans d'autres branches : non retenus.
+branches_incluses = ["CB30001", "CB30002", "CB50179"]
+
+# Branches retirées du périmètre :
+#   CB40002 CLT | CB40005 LVL | CB40006 poutre en I (produits industriels sans classe EN 338/14080)
+#   CB40007 bois de coffrage | CB40011 liteau | CB40012 nord menuiserie | CB40014 volige
+branches_exclues = ["CB40002", "CB40005", "CB40006", "CB40007", "CB40011", "CB40012", "CB40014"]
+
+# Mêmes règles par attributs du produit (plus fiables qu'un mot cherché dans le libellé) :
+unites_vente_acceptees = ["u"]                  # écarte les prestations vendues au m3, m2, kg…
+types_produit_exclus   = ["planche", "debit"]   # 1er mot du libellé, sans accent (« Planche brut de sciage », « Débit sur liste »)
+
+# ── CLASSE DE RÉSISTANCE ─────────────────────────────────────────────────────────────────────────
+# Produits sans classe écrite dans le libellé (KVH, tasseaux, contrecollé, pin, chêne…) :
+inclure_classe_estimee = true    # false = exclus ; true = intégrés avec une classe estimée (classe_estimee=True)
+classe_defaut          = "C18"   # bois de charpente non spécifié = déclassé C18
+
+# Contrôle libellé / colonnes dimensions. En cas de désaccord : "exclure" ou "avertir" (conserve + colonne anomalie)
+controle_dimensions = "exclure"
+
+# Un jeton qui ressemble à une classe mais n'est pas valide (« GL24 », « C14 »…) est REJETÉ
+# (cause classe_illisible), jamais remplacé par une classe estimée. Pour l'accepter, ajouter un alias :
+[profil.alias_classes]
+# "GL24" = "GL24h"
+
+[profil.classes_defaut_categories]
+# Classe estimée par catégorie : un code vaut pour toute sa branche (priorité sur classe_defaut).
+# Contrecollé (CB40003) = classe GT (GT24 retenu, à confirmer) ; lamellé collé STRUCTURE (CB40004) = GL24h.
+CB40003 = "GT24"
+CB40004 = "GL24h"
+
+[profil.classes_essence_qualite]
+# Classe estimée par "essence|qualité" (essence sans accent, qualité vide = toutes) — prioritaire
+# sur les classes par catégorie. Valeurs à confirmer.
+"chene|QP1" = "D24"
+
+# ── EXEMPLE : ajouter une famille d'articles (quincaillerie) ─────────────────────────────────────
+# Décommenter et adapter. Les attributs se déclarent : une colonne du CSV, un motif cherché dans le
+# libellé, une table de motifs ou une constante. Aucun code à modifier.
+#
+# [[profil]]
+# nom        = "quincaillerie_visserie"
+# extracteur = "generique"
+# sortie     = "resultats/stock_visserie.csv"
+# branches_incluses      = ["CB30068"]            # code de catégorie (voir donnees/categories_sapeg.csv)
+# unites_vente_acceptees = ["u", "bt", "bte"]
+# identifiant            = ["diametre_mm", "longueur_mm", "matiere"]   # hash -> id_config_materiau
+#
+#   [[profil.attribut]]
+#   nom = "diametre_mm"
+#   source = "libelle"
+#   motif = '(?:M|Ø|diam\.?)\s?(\d+(?:[.,]\d+)?)'
+#   type = "nombre"
+#   requis = true
+#
+#   [[profil.attribut]]
+#   nom = "longueur_mm"
+#   source = "libelle"
+#   motif = '\bx\s?(\d+(?:[.,]\d+)?)\s?mm'
+#   type = "nombre"
+#
+#   [[profil.attribut]]
+#   nom = "matiere"
+#   source = "table"
+#   defaut = "Autre"
+#   motifs = [ { motif = 'inox', valeur = "Inox" }, { motif = 'zing', valeur = "Acier zingué" } ]

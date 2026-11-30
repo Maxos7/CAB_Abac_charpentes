@@ -186,99 +186,52 @@ def _developper_produit_cartesien(config_dict: dict) -> list[dict]:
     return resultats
 
 
-def _charger_filtres_sapeg(chemin_filtres: Path) -> list:
-    """Charge les filtres depuis un fichier ``configs_filtre_regen.toml`` (format sapeg_regen_stock).
-
-    Parameters
-    ----------
-    chemin_filtres:
-        Chemin vers le fichier TOML des filtres.
-
-    Returns
-    -------
-    list[ConfigFiltre]
-        Liste des filtres chargés. Liste vide si le fichier est absent.
-    """
-    from loguru import logger
-    from sapeg_regen_stock.modeles import (
-        ConfigFiltre,
-        RegleEgal,
-        ReglePlage,
-        RegleListe,
-        RegleNonNul,
-    )
-
-    if not chemin_filtres.exists():
-        logger.warning(
-            f"configs_filtre introuvable : {chemin_filtres} — aucun filtre appliqué"
-        )
-        return []
-
-    toml_data: dict = _lire_toml(chemin_filtres)
-    filtres: list = []
-    for bloc in toml_data.get("filtre", []):
-        regles_raw: list[dict] = bloc.get("regles", [])
-        regles: list = []
-        for r in regles_raw:
-            t: str = r.get("type", "")
-            if t == "egal":
-                regles.append(RegleEgal(**r))
-            elif t == "plage":
-                regles.append(ReglePlage(**r))
-            elif t == "liste":
-                regles.append(RegleListe(**r))
-            elif t == "non_nul":
-                regles.append(RegleNonNul(**r))
-        filtres.append(
-            ConfigFiltre(
-                nom=bloc["nom"],
-                sortie=bloc["sortie"],
-                description=bloc.get("description", ""),
-                regles=regles,
-            )
-        )
-    return filtres
-
-
 def _regenerer_stock(
     chemin_source: Path,
     chemin_sortie: Path,
     chemin_filtres: Path = Path("configs_filtre_regen.toml"),
     nom_filtre: str = "charpente",
+    chemin_regen: Path = Path("configs_regen.toml"),
 ) -> Path:
     """Appelle ``sapeg_regen_stock`` pour générer le stock filtré.
 
-    Suit le même processus que ``abac_charpente_vectoriser`` : auto-détection du fichier
-    ``ALL_PRODUIT_*.csv`` dans ``chemin_source``, enrichissement des propriétés
-    mécaniques, application du filtre ``nom_filtre`` depuis ``configs_filtre_regen.toml``.
+    Utilise les MÊMES réglages que la commande ``sapeg-regen-stock`` (``configs_regen.toml`` et
+    ``configs_filtre_regen.toml``) : le stock est identique quel que soit le point d'entrée.
 
     Parameters
     ----------
     chemin_source:
         Répertoire contenant ``ALL_PRODUIT_*.csv`` (ou chemin direct du fichier).
     chemin_sortie:
-        Répertoire de sortie — ``stock_enrichi.csv`` y sera écrit.
+        Répertoire de sortie — ``stock_enrichi.csv`` y sera écrit (si un seul profil est défini).
     chemin_filtres:
         Chemin vers ``configs_filtre_regen.toml``. Défaut : ``./configs_filtre_regen.toml``.
     nom_filtre:
         Nom du filtre à utiliser comme stock de calcul. Défaut : ``"charpente"``.
         Si le filtre n'existe pas dans le TOML, ``stock_enrichi.csv`` est utilisé.
+    chemin_regen:
+        Chemin vers ``configs_regen.toml`` (réglages et profils). Défaut : ``./configs_regen.toml``.
 
     Returns
     -------
     Path
         Chemin du CSV stock filtré (ou ``stock_enrichi.csv`` en fallback).
+
+    Raises
+    ------
+    sapeg_regen_stock.ConfigError
+        Si les TOML de regen sont invalides (toutes les erreurs sont listées).
     """
     from loguru import logger
     import sapeg_regen_stock
 
     stock_enrichi_path: Path = chemin_sortie / "stock_enrichi.csv"
-    filtres: list = _charger_filtres_sapeg(chemin_filtres)
+    reglages = sapeg_regen_stock.charger_reglages(chemin_regen, chemin_filtres)
 
     logger.info(f"Régénération stock depuis : {chemin_source}")
     dict_filtres: dict[str, Path] = sapeg_regen_stock.run(
         chemin_source,
-        filtres=filtres,
+        reglages,
         stock_enrichi_path=stock_enrichi_path,
     )
 
@@ -288,7 +241,7 @@ def _regenerer_stock(
         logger.info(f"Stock filtré '{nom_filtre}' : {chemin_calcul}")
     else:
         chemin_calcul = stock_enrichi_path
-        if filtres:
+        if reglages.filtres:
             logger.warning(
                 f"Filtre '{nom_filtre}' introuvable dans configs_filtre_regen.toml "
                 f"— utilisation de stock_enrichi.csv"
@@ -307,6 +260,7 @@ def run(
     chemin_sortie: Path = Path("resultats"),
     chemin_toml_sortie: Path = Path("configs_sortie_vect.toml"),
     chemin_toml_entree: Path = Path("configs_entree_vect.toml"),
+    chemin_toml_regen: Path = Path("configs_regen.toml"),
     sauvegarder_tenseurs: bool = False,
 ) -> list[ResultatPortee]:
     """Exécute le pipeline complet de calcul EC5 vectorisé.
@@ -339,6 +293,9 @@ def run(
         Chemin vers ``configs_entree_vect.toml`` définissant le mappage des colonnes
         du CSV stock. Si le fichier n'existe pas, les noms de colonnes sont utilisés
         tels quels (identité). Défaut : ``./configs_entree_vect.toml``.
+    chemin_toml_regen:
+        Chemin vers ``configs_regen.toml`` (réglages et profils du regen stock SAPEG,
+        utilisé quand le stock est régénéré). Défaut : ``./configs_regen.toml``.
     sauvegarder_tenseurs:
         Si True, sauvegarde les tenseurs de taux dans ``resultats/tenseurs.duckdb``
         (table ``taux`` avec colonnes ``FLOAT[]`` par matériau, table ``materiaux_combo``).
@@ -386,7 +343,7 @@ def run(
         chemin_stock_calcul: Path = chemin_stock
     else:
         chemin_stock_calcul = _regenerer_stock(
-            chemin_source, chemin_sortie, chemin_filtres, nom_filtre
+            chemin_source, chemin_sortie, chemin_filtres, nom_filtre, chemin_toml_regen
         )
 
     # ── Lecture TOML ──────────────────────────────────────────────────────────
@@ -795,6 +752,14 @@ def cli() -> None:
         help="TOML de configuration de l'ingestion CSV — mappage colonnes (défaut : ./configs_entree_vect.toml)",
     )
     parser.add_argument(
+        "--toml-regen",
+        default=Path("configs_regen.toml"),
+        type=Path,
+        metavar="FICHIER",
+        dest="toml_regen",
+        help="TOML de réglages du regen stock SAPEG (défaut : ./configs_regen.toml)",
+    )
+    parser.add_argument(
         "--tenseurs",
         action="store_true",
         help="Sauvegarder les tenseurs de taux dans resultats/tenseurs.duckdb (FLOAT[] par matériau)",
@@ -818,6 +783,7 @@ def cli() -> None:
         chemin_sortie=args.sortie,
         chemin_toml_sortie=args.toml_sortie,
         chemin_toml_entree=args.toml_entree,
+        chemin_toml_regen=args.toml_regen,
         sauvegarder_tenseurs=args.tenseurs,
     )
 
