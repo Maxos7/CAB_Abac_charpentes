@@ -101,7 +101,7 @@ Le TOML étant la seule porte de réglage, le regen se protège lui-même (régl
 4. **Mode strict** (`mode_strict = true` ou `--strict`) : les causes `causes_bloquantes` (classe illisible, incohérence libellé/colonnes, essence « Autre », doublon, attribut manquant…) arrêtent l'exécution.
 5. **Empreinte de configuration** : colonne `config_hash` dans les CSV (hash des défauts, des deux TOML et de la table des catégories). Deux stocks avec le même hash ont été produits avec les mêmes réglages.
 
-Codes de sortie : 0 succès, 1 configuration invalide, 2 colonnes manquantes dans le CSV, 3 garde-fou violé, 4 erreur d'écriture.
+Codes de sortie : 0 succès, 1 configuration invalide, 2 colonnes manquantes dans le CSV **ou base verrouillée** (ouverte par un autre outil : `DETACH` puis relancer), 3 garde-fou violé, 4 erreur d'écriture. `--verbose` ajoute la trace complète des erreurs.
 
 ## Colonnes du stock enrichi (profil bois)
 

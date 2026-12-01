@@ -132,7 +132,7 @@ Les types suivants ne sont **pas implémentés** :
 
 ### 3.1 Tests automatisés : couverture partielle
 
-Une suite `pytest` existe (46 tests : cas « golden » recalculés à la main, regen stock, sorties du moteur). Elle protège les formules principales, mais :
+Une suite `pytest` existe (64 tests : cas « golden » recalculés à la main, regen stock, sorties du moteur). Elle protège les formules principales, mais :
 
 - il n'y a **aucun test de bout en bout** sur le stock réel ni de comparaison automatique avec un logiciel de référence ; le seul cas témoin MD Bat a été rejoué à la main (voir `docs/ETAT_FLECHES.md` §6) ;
 - les vérifications du **chevron** (effort normal, compression oblique, flexion + compression) ne sont couvertes que par les tests, aucune config chevron ne figure dans `configs_calcul_vect.toml` ;
@@ -154,7 +154,7 @@ Les vérifications ELU et ELS sont réalisées sur des tenseurs NumPy de forme (
 | DuckDB | ≥ 0.10 (testé en 1.5) | Format de fichier `.duckdb` : un fichier écrit par une version récente n'est pas toujours lisible par une version plus ancienne |
 | Pydantic | 2.x | Incompatibilité avec modèles Pydantic v1 si upgrade majeur |
 
-Un gel de version explicite (fichier `pyproject.toml` avec bornes supérieures) est la seule mitigation fiable.
+Mitigation en place : `uv.lock` (versionné) fige toutes les versions ; `uv sync` reproduit l'environnement testé. Une montée de version se fait volontairement (`uv lock --upgrade`) puis se valide par `uv run pytest`.
 
 ### 3.4 Identifiants et calcul par section
 

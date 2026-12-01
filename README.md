@@ -91,6 +91,8 @@ SELECT * FROM stock.vue_charpente_exclus LIMIT 10;   -- exclus, avec la règle v
 SELECT * FROM stock.execution;                        -- historique des regens
 SELECT * FROM ab.vue_questionnaire LIMIT 10;   -- les vues de sortie sont dans la base
 ```
+Si une base est ouverte dans un éditeur (VSCodium…) pendant un calcul ou un regen, le programme s'arrête avec un message clair (code 2) : fermer la connexion (`DETACH`) puis relancer. Les bases sont écrites dans un fichier `.tmp` puis substituées seulement en cas de succès : un calcul interrompu ne détruit jamais la base précédente. `--verbose` affiche aussi la trace complète des erreurs.
+
 Colonnes : [docs/COLONNES_ABAQUE.md](docs/COLONNES_ABAQUE.md). Dans VSCodium, l'extension « DuckDB » sait attacher le fichier.
 
 ### Tests

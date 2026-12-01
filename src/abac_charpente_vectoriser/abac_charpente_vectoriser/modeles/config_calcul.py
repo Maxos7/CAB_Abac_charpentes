@@ -48,97 +48,16 @@ class RegleFiltre(BaseModel):
 
 
 class ConfigCalculVect(BaseModel):
-    """Configuration d'un cas de calcul EC5 vectorisé.
+    """Une section ``[[config_calcul]]`` du TOML. Chaque réglage est décrit dans ``modeles_config.md``.
 
-    Les champs de type ``float | list[float]`` (ou ``int | list[int]``) admettent
-    une valeur scalaire ou une liste de valeurs. Le moteur calcule le produit
-    cartésien de tous les champs multi-valués pour former les configurations
-    géo-matériau.
+    Un champ ``float | list[float]`` accepte un scalaire ou une liste : le moteur calcule le produit
+    cartésien des champs en liste (une combinaison par valeur).
 
-    Parameters
-    ----------
-    id_config_calcul:
-        Identifiant unique de la configuration (ex: "PANNE_C24_SC1").
-    type_poutre:
-        Clé dans le registre ``TYPES_POUTRE`` (ex: "Panne", "Solive", "Chevron").
-    usage:
-        Usage pour la sélection des limites de flèche ELS depuis
-        ``donnees/limites_fleche_ec5.csv`` (ex: "panne_standard", "plancher_courant").
-    L_min_m:
-        Longueur(s) minimale(s) à calculer en mètres.
-    L_max_m:
-        Longueur(s) maximale(s) à calculer en mètres.
-    pas_longueur_m:
-        Pas de discrétisation des longueurs en mètres.
-    pente_deg:
-        Pente(s) du rampant en degrés.
-    entraxe_m:
-        Entraxe(s) entre poutres en mètres.
-    classe_service:
-        Classe(s) de service EC5 (1, 2 ou 3).
-    g_k_kNm2:
-        Charges permanentes TOTALES G1 + G2 caractéristiques en kN/m², hors poids propre de la pièce
-        (calculé à part). Le moteur en déduit G1 = g_k − g2_k : ``g_k_kNm2 >= g2_k_kNm2`` est exigé.
-    g2_k_kNm2:
-        Part fragile G2 de ``g_k_kNm2`` en kN/m² (carrelage, chapes, cloisons légères — toujours
-        défavorables ; elle compte dans g_k, elle ne s'y ajoute pas).
-    q_k_kNm2:
-        Charges variables Q caractéristiques en kN/m².
-    categorie_q:
-        Catégorie de charge variable pour lookup ψ (ex: "H", "A", "B").
-    s_k_kNm2:
-        Charges de neige S caractéristiques en kN/m² (sur projection horizontale).
-    w_k_kNm2:
-        Pression de vent W caractéristique en kN/m².
-    type_toiture_vent:
-        Type de toiture pour lookup c_pe vent ("1_pan", "2_pans", "terrasse").
-    c_pe_pression, c_pe_depression:
-        Forcent c_pe (pression / soulèvement) à la place de ec1_cpe_vent.csv (None → CSV).
-    altitude_m:
-        Altitude du site en m. > 1000 m : ψ de la neige « altitude » et durée moyen terme.
-        Les valeurs EC1 de s_k restent à fournir par l'utilisateur (zone/altitude).
-    duree_charge_q:
-        Force la durée de charge de Q (None → table psi_coefficients.csv selon categorie_q).
-    poids_propre_masse_volumique:
-        « moyenne » (EN 338 : ρ_mean, défaut, recommandé) ou « caracteristique » (ρ_k).
-    deversement_charge_rive_comprimee:
-        True → l_ef = 0,9·l + 2·h (EC5 Tab. 6.1, charge répartie sur la rive comprimée) ;
-        False → l_ef = l.
-    second_oeuvre:
-        Si True, active la vérification ELS flèche second-œuvre (w_2).
-    limite_fleche_inst:
-        Override de la limite ELS instantanée (L/x). None → valeur de la table.
-    limite_fleche_fin:
-        Override de la limite ELS finale. None → valeur de la table.
-    limite_fleche_2:
-        Override de la limite ELS second-œuvre. None → valeur de la table.
-    longueur_appui_mm:
-        Longueur(s) d'appui en mm pour la vérification à l'appui (EC5 §6.1.5).
-    k_c90:
-        Facteur d'appui k_c90 (EC5 §6.1.5(4)). Scalaire ou multi-valué.
-    marge_longueur_article_mm:
-        Marge ajoutée à la portée pour juger si un article est assez long : l'article doit mesurer au
-        moins ``portée + marge``. ``None`` (défaut) → ``2 × longueur_appui_mm`` (un appui à chaque
-        extrémité). Sert à ne pas dépendre de la façon dont l'utilisateur lit « portée entre appuis » :
-        une portée saisie trop courte ne doit pas faire proposer un article trop court. Un article
-        trop court est marqué ``longueur_dépassée``.
-    double_flexion:
-        Si True, active les vérifications de double flexion (ELU §6.1.6 + ELS).
-        Automatiquement forcé à True pour PanneAplombVect.
-        Implique fleches_double=True pour les vérifications ELS flèche.
-    fleches_double:
-        Si True, active le calcul bi-axe dans les trois vérifications ELS flèche
-        (FlecheInst, FlecheFin, FlecheSecondOeuvre). Automatiquement forcé à True
-        si double_flexion=True. Indépendant de double_flexion pour les vérifications ELU.
-    contre_fleche_mm:
-        Pré-cambrure en mm soustraite à w_fin (Wnet,fin) et w_2 (Wtot,2).
-        Ne s'applique pas à FlecheInst (EC5 §7.2). 0.0 = sans contre-flèche.
-    entraxe_antideversement_mm:
-        Entraxe entre contreventements anti-déversement en mm.
-        0 → longueur de déversement = portée complète.
-    filtres:
-        Règles de filtrage des matériaux pour cette configuration.
-        ET logique entre toutes les règles.
+    Deux conventions peu évidentes :
+    - ``g_k_kNm2`` est la charge permanente TOTALE (G1 + G2, hors poids propre) ; ``g2_k_kNm2`` en est
+      la part fragile, qui y est incluse. D'où l'exigence ``g_k >= g2_k``.
+    - Les limites de flèche (``limite_fleche_*``) doivent être > 0 ; absentes, la table
+      ``limites_fleche_ec5.csv`` (selon ``usage``) s'applique.
     """
 
     id_config_calcul: str

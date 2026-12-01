@@ -31,9 +31,8 @@ fournisseur   = "produit_nom_fournisseur"
 couvertes = ["Épicéa", "Douglas", "Chêne", "Pin"]
 
 # ── GARDE-FOUS D'EXÉCUTION (communs ; un profil peut les surcharger dans [profil.controles]) ──────
-# Si l'un d'eux est violé, AUCUN stock n'est écrasé (code de sortie 3) ; les rapports
-# les tables rapport_bilan, rapport_rejets et rapport_candidates de resultats/stock.duckdb sont
-# écrits à côté du stock enrichi.
+# Si l'un d'eux est violé, AUCUN stock n'est écrasé (code de sortie 3) ; les tables rapport_* de
+# resultats/stock.duckdb expliquent pourquoi.
 [controles]
 mode_strict          = false    # true (ou --strict) : les causes_bloquantes arrêtent l'exécution
 produits_charges_min = 150      # moins de produits chargés = export SAPEG ou réglage cassé

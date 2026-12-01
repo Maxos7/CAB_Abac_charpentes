@@ -211,7 +211,7 @@ Les tables sont chargées une fois (cache `lru_cache`) à partir du paquet.
 
 ## 10. Tests
 
-`uv run pytest` (46 tests) : cas « golden » recalculés à la main (EC5, EC0, EC1, flèches, déversement, chevron, vent), regen stock,
+`uv run pytest` (64 tests) : cas « golden » recalculés à la main (EC5, EC0, EC1, flèches, déversement, chevron, vent), regen stock,
 et sorties du moteur (ids uniques, calcul par section, classe estimée, longueur commerciale, vues CSV). Un test qui casse signale
 qu'une formule du moteur a changé.
 

@@ -229,7 +229,7 @@ description = "Produits charpente bois massif"
 
 | Paramètre | Type | Obligatoire | Notes |
 |-----------|------|:-----------:|-------|
-| `colonne` | str | Non | Nom de colonne après mappage. Si absente : repli sur `classe_resistance` non nulle |
+| `colonne` | str | Non | Nom de colonne après mappage. Section `[filtrage]` absente : aucun filtre (le stock est déjà filtré par la vue du regen). Colonne indiquée mais absente du stock : erreur |
 | `valeur` | str | Non | Valeur qui rend une ligne valide |
 
 ---
@@ -327,11 +327,11 @@ Les champs marqués **multi-val.** acceptent un scalaire ou une liste → produi
 | `duree_charge_q` | str | Non | selon `categorie_q` | Non | Force la durée de Q : `permanent`, `long_terme`, `moyen_terme`, `court_terme`, `instantane` (cat. E = long terme par défaut) |
 | `poids_propre_masse_volumique` | str | Non | `"moyenne"` | Non | `"moyenne"` (ρ_mean, EN 338) ou `"caracteristique"` (ρ_k) |
 | `deversement_charge_rive_comprimee` | bool | Non | `true` | Non | `true` : l_ef = 0,9·l + 2·h (EC5 Tab. 6.1) ; `false` : l_ef = l |
-| `double_flexion` | bool | Non | `false` | Non | Active vérifications double flexion ELU §6.1.6 |
+| `double_flexion` | bool | Non | `false` | Non | Active vérifications double flexion ELU §6.1.6 (toujours active pour `PanneAplomb`) |
 | `fleches_double` | bool | Non | `false` | Non | Active calcul bi-axe ELS flèche (forcé `true` si `double_flexion=true`) |
-| `contre_fleche_mm` | float | Non | `0.0` | Non | Pré-cambrure soustraite de w_fin et w_2 [mm] |
+| `contre_fleche_mm` | float | Non | `0.0` | Non | Pré-cambrure soustraite de w_fin et w_2 [mm] (pas de `w_inst`, EC5 §7.2) |
 | `second_oeuvre` | bool | Non | `false` | Non | Active ELS flèche second-œuvre (w_2) |
-| `limite_fleche_inst` | float | Non | — | Non | Override limite ELS instantanée [L/x] |
+| `limite_fleche_inst` | float | Non | — | Non | Override limite ELS instantanée [L/x], > 0 |
 | `limite_fleche_fin` | float | Non | — | Non | Override limite ELS finale [L/x] |
 | `limite_fleche_2` | float | Non | — | Non | Override limite ELS second-œuvre [L/x] |
 | `longueur_appui_mm` | float | Non | `50.0` | Oui | Longueur d'appui EC5 §6.1.5 [mm] |
