@@ -50,11 +50,12 @@ def calculer_charges_caracteristiques(
     dict[str, float | np.ndarray]
         Dictionnaire de charges caractéristiques en kN/m :
         - ``g_pp_kNm``   : poids propre de la pièce ``(n_M,)``
-        - ``g_kNm``      : charges permanentes G (hors poids propre) — scalaire
+        - ``g_kNm``      : charges permanentes G1 = g_k − g2_k (hors poids propre) — scalaire
         - ``g2_kNm``     : charges permanentes fragiles G2 — scalaire
         - ``q_kNm``      : charges variables Q — scalaire
         - ``s_kNm``      : charges de neige S — scalaire
-        - ``w_kNm``      : charges de vent W — scalaire
+        - ``w_kNm``      : vent W en pression, ⊥ au rampant — scalaire
+        - ``w_soulev_kNm``: vent W en soulèvement (dépression), ⊥ au rampant — scalaire
     """
     entraxe_m: float = _sc(config.entraxe_m)
     pente_deg: float = _sc(config.pente_deg)
@@ -72,7 +73,20 @@ def calculer_charges_caracteristiques(
     q_kNm: float = q_k * entraxe_m
     s_kNm: float = charge_neige_kNm(s_k, pente_deg, entraxe_m) if s_k > 0 else 0.0
     w_kNm: float = (
-        charge_vent_kNm(w_k, config.type_toiture_vent, entraxe_m) if w_k > 0 else 0.0
+        charge_vent_kNm(
+            w_k, config.type_toiture_vent, entraxe_m,
+            c_pe_force=config.c_pe_pression,
+        )
+        if w_k > 0
+        else 0.0
+    )
+    w_soulev_kNm: float = (
+        charge_vent_kNm(
+            w_k, config.type_toiture_vent, entraxe_m,
+            depression=True, c_pe_force=config.c_pe_depression,
+        )
+        if w_k > 0
+        else 0.0
     )
 
     return {
@@ -82,6 +96,7 @@ def calculer_charges_caracteristiques(
         "q_kNm": q_kNm,
         "s_kNm": s_kNm,
         "w_kNm": w_kNm,
+        "w_soulev_kNm": w_soulev_kNm,
     }
 
 

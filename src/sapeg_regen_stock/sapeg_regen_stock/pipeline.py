@@ -33,6 +33,7 @@ from sapeg_regen_stock.sortie import (
     ecrire_meta,
     ecrire_stock_enrichi,
     lire_etat_precedent,
+    valider_ecritures,
     verifier_garde_fous,
     verifier_strict,
 )
@@ -113,11 +114,14 @@ def run(
     resultats: dict[str, Path] = {}
     bilans: dict[str, Counter] = {}
     diffs: dict[str, dict[str, int]] = {}
+    etape: list = []  # tout est écrit en fichiers temporaires, puis remplacé d'un bloc
     for profil, produits, filtrages, bilan, ancien in traites:
-        ecrire_stock_enrichi(produits, profil, srt, reglages.empreinte)
+        ecrire_stock_enrichi(produits, profil, srt, reglages.empreinte, etape)
         for filtre, retenus, exclus in filtrages:
-            ecrire_csv_filtre(retenus, exclus, filtre, profil, srt, reglages.empreinte)
+            ecrire_csv_filtre(retenus, exclus, filtre, profil, srt, reglages.empreinte, etape)
             resultats[filtre.nom] = Path(filtre.sortie)
+    valider_ecritures(etape)
+    for profil, produits, filtrages, bilan, ancien in traites:
         nouveau = pd.read_csv(
             profil.sortie, sep=srt.separateur, encoding=srt.encodage, dtype=str, keep_default_na=False
         )

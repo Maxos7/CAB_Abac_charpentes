@@ -6,7 +6,7 @@ Vérification ELU de compression oblique (formule de Hankinson) — EC5 §6.2.2.
 La résistance à la compression sous un angle α par rapport au fil est donnée
 par la formule de Hankinson :
 
-    f_c,α,d = f_c,0,d × f_c,90,d / (f_c,0,d × sin²α + f_c,90,d × cos²α)
+    f_c,α,d = f_c,0,d / ( f_c,0,d / (k_c,90 × f_c,90,d) × sin²α + cos²α )
 
 Cas d'application typique : pied de chevron ou d'arbalétrier posé sur une
 sablière ou une panne faîtière. L'angle α est la pente du rampant (pente_rad),
@@ -31,9 +31,11 @@ from ...protocoles.verification import ResultatVerification, VerificationELU
 class CompressionOblique(VerificationELU):
     """Compression oblique à l'appui — formule de Hankinson — EC5 §6.2.2.
 
-    σ_c,α,d = V_d / A_appui ≤ f_c,α,d = f_c,0,d × f_c,90,d / (f_c,0,d × sin²α + f_c,90,d × cos²α)
+    σ_c,α,d = V_d / A_appui ≤ f_c,α,d = f_c,0,d / ( f_c,0,d / (k_c,90 × f_c,90,d) × sin²α + cos²α )
 
-    Active uniquement si pente_rad est défini et non nul (α > 0).
+    Active uniquement si le fil suit le rampant (``espace.compression_oblique``, chevron) et si
+    pente_rad est défini et non nul (α > 0). Pour une panne, le fil est horizontal : la réaction
+    est perpendiculaire au fil et ``Appui`` (§6.1.5) suffit.
     Si α = 0 : dégénère en compression parallèle (non applicable, vérif. non active).
     Si α = 90° : dégénère en compression transversale (vérif. Appui §6.1.5).
     """
@@ -62,7 +64,7 @@ class CompressionOblique(VerificationELU):
         zeros: np.ndarray = np.zeros((n_L, n_C, n_M))
         false_mask: np.ndarray = np.zeros((n_L, n_C, n_M), dtype=bool)
 
-        if espace.pente_rad is None or math.isclose(
+        if not espace.compression_oblique or espace.pente_rad is None or math.isclose(
             espace.pente_rad, 0.0, abs_tol=1e-6
         ):
             return ResultatVerification(self.id_verification, zeros, false_mask)
@@ -94,9 +96,12 @@ class CompressionOblique(VerificationELU):
         # Résistance Hankinson [MPa]
         f_c0_d: np.ndarray = espace.f_c0_d_CM[np.newaxis, :, :]  # (1, n_C, n_M)
         f_c90_d: np.ndarray = espace.f_c90_d_CM[np.newaxis, :, :]  # (1, n_C, n_M)
-        f_c_alpha_d: np.ndarray = (f_c0_d * f_c90_d) / (f_c0_d * sin2 + f_c90_d * cos2)
+        # EC5 (6.16) : k_c,90 est dans la formule de f_c,α,d, pas en facteur de la résistance finale
+        f_c_alpha_d: np.ndarray = f_c0_d / (
+            (f_c0_d / (espace.k_c90 * f_c90_d)) * sin2 + cos2
+        )
 
-        taux: np.ndarray = sigma_c_alpha / (espace.k_c90 * f_c_alpha_d)
+        taux: np.ndarray = sigma_c_alpha / f_c_alpha_d
         active: np.ndarray = np.ones((n_L, n_C, n_M), dtype=bool)
 
         return ResultatVerification(

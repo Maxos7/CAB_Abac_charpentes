@@ -40,7 +40,7 @@ Référence complète des paramètres : **[modeles_config.md](modeles_config.md)
 | `configs_filtre_regen.toml` | Filtres appliqués au stock (classes, plages de dimensions…) |
 | `configs_entree_vect.toml` | Mappage CSV stock → noms internes du moteur EC5 |
 | `configs_calcul_vect.toml` | Configurations de calcul EC5 (charges, géométrie, type poutre) |
-| `configs_sortie_vect.toml` | Exports CSV dérivés depuis `abaque_complet_global.csv` |
+| `configs_sortie_vect.toml` | Exports CSV dérivés de la vue `abaque` de `resultats/abaque.duckdb` (requêtes SQL ; `--vues-seulement` les régénère sans recalcul) |
 
 ---
 

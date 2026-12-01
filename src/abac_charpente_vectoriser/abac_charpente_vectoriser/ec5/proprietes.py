@@ -56,6 +56,20 @@ def _charger_params_ec5() -> dict[str, float]:
     return dict(zip(df["parametre"], df["valeur"].astype(float)))
 
 
+def rapport_rho_moyen_sur_k(materiaux: list[ConfigMatériauVect]) -> np.ndarray:
+    """Rapport ρ_mean / ρ_k par matériau ``(n_M,)`` (params_ec5.csv, par famille)."""
+    params: dict[str, float] = _charger_params_ec5()
+    return np.array(
+        [
+            params["rapport_rho_moyen_lamelle"]
+            if m.famille == "bois_lamelle_colle"
+            else params["rapport_rho_moyen_massif"]
+            for m in materiaux
+        ],
+        dtype=float,
+    )
+
+
 def calculer_kmod_CM(
     combinaisons: list[CombinaisonEC0Vect],
     materiaux: list[ConfigMatériauVect],
@@ -213,6 +227,7 @@ def calculer_k_crit_LM(
     longueurs_m: np.ndarray,
     materiaux: list[ConfigMatériauVect],
     longueur_deversement_m: np.ndarray,
+    charge_rive_comprimee: bool = False,
 ) -> np.ndarray:
     """Calcule le facteur de déversement k_crit de forme ``(n_L, n_M)`` — EC5 §6.3.3.
 
@@ -226,7 +241,10 @@ def calculer_k_crit_LM(
     materiaux:
         Liste des configurations matériau ``(n_M,)``.
     longueur_deversement_m:
-        Longueur de déversement effective ``(n_L,)`` (peut différer de la portée).
+        Longueur entre appuis latéraux ``(n_L,)`` (peut différer de la portée).
+    charge_rive_comprimee:
+        True → l_ef = 0,9·l + 2·h (EC5 Tab. 6.1, charge répartie sur la rive comprimée) ;
+        False → l_ef = l.
 
     Returns
     -------
@@ -249,9 +267,9 @@ def calculer_k_crit_LM(
     # G_0_05 ≈ E_0_05 / 16 (approximation EN 338 §3.3)
     # σ_m_crit [MPa] — formule EC5 §6.3.3(3) pour section rectangulaire :
     # σ_m_crit = 0.78 × b² × E_0_05 / (h × l_ef)
-    l_ef_mm: np.ndarray = (
-        longueur_deversement_m[:, np.newaxis] * 1000.0
-    )  # (n_L, 1) [mm]
+    l_ef_mm: np.ndarray = longueur_deversement_m[:, np.newaxis] * 1000.0  # (n_L, 1) [mm]
+    if charge_rive_comprimee:
+        l_ef_mm = 0.9 * l_ef_mm + 2.0 * h[np.newaxis, :]  # (n_L, n_M)
 
     sigma_m_crit: np.ndarray = (
         0.78

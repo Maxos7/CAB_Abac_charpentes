@@ -225,6 +225,13 @@ def charger_depuis_csv(
         else ""
     )
 
+    # Classe estimée par le regen stock (absente du CSV → False). Valeurs lues en texte ou booléen.
+    df["col_classe_estimee"] = (
+        df["classe_estimee"].astype(str).str.strip().str.lower().isin(("true", "1", "oui"))
+        if "classe_estimee" in df.columns
+        else False
+    )
+
     # Type de section interne (pour les vérifications EC5)
     df["col_type_section"] = np.where(
         is_rond,   TypeSection.RONDE.value,
@@ -261,6 +268,7 @@ def charger_depuis_csv(
             id_produit              = row.col_id_produit,
             libelle                 = row.col_libelle,
             essence                 = row.col_essence,
+            classe_estimee          = bool(row.col_classe_estimee),
         )
         for row in df.itertuples(index=False)
     ]

@@ -66,6 +66,10 @@ CAUSES_REJET: tuple[str, ...] = (
     "attribut_invalide",  # valeur hors valeurs_acceptees
 )
 
+# Exclusions décidées par la config (périmètre) : comptées et rapportées, mais pas dans le total
+# de rejets surveillé par `rejet_total_max_pct` (seuls les produits « en défaut » y comptent).
+EXCLUSIONS_CONFIG: tuple[str, ...] = ("branche_exclue", "unite_vente_non_acceptee", "type_produit_exclu")
+
 # Compteurs d'alerte qui n'entraînent pas de rejet mais que le mode strict peut rendre bloquants.
 CAUSES_ALERTE: tuple[str, ...] = ("essence_autre", "anomalie_conservee")
 

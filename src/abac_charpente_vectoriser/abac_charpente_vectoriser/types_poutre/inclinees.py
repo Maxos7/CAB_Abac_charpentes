@@ -34,6 +34,27 @@ class ChevronVect(TypePoutreInclineeVect):
 
     _DOUBLE_FLEXION = False
 
+    @property
+    def fil_selon_rampant(self) -> bool:
+        """Le fil suit le rampant : la réaction d'appui est oblique par rapport au fil."""
+        return True
+
+    def decomposer_charges(
+        self,
+        q_d_kNm: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Charge verticale projetée ⊥ au rampant : q_y = q cos(α), pas de composante z."""
+        return q_d_kNm * math.cos(self._pente_rad), np.zeros_like(q_d_kNm)
+
+    def effort_normal_kN(
+        self,
+        q_vert_kNm: np.ndarray,
+        longueurs_m: np.ndarray,
+    ) -> np.ndarray | None:
+        """Compression axiale : N = -q sin(α) × L (appui bas reprenant tout l'axial)."""
+        L_L11: np.ndarray = longueurs_m[:, np.newaxis, np.newaxis]
+        return -q_vert_kNm * math.sin(self._pente_rad) * L_L11
+
     def longueur_projetee_m(
         self,
         longueurs_m: np.ndarray,
@@ -111,9 +132,9 @@ class PanneAplombVect(TypePoutreInclineeVect):
     ) -> tuple[np.ndarray, np.ndarray]:
         """Décomposition charge verticale sur section verticale en rampant incliné.
 
-        Formulation simplifiée AN France (section verticale) :
+        Équilibre de la réaction du chevron (⊥ au rampant, R·cos(α) = q) :
             q_y = q              → axe fort y (vertical)
-            q_z = q × tan(α)    → axe faible z (horizontal, effet de l'inclinaison)
+            q_z = q × tan(α)    → axe faible z (horizontal : R·sin(α))
 
         Parameters
         ----------
@@ -129,3 +150,12 @@ class PanneAplombVect(TypePoutreInclineeVect):
         q_y: np.ndarray = q_d_kNm
         q_z: np.ndarray = q_d_kNm * tan_a
         return q_y, q_z
+
+    def decomposer_vent(self, w_n_kNm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Vent ⊥ au rampant sur section verticale : y = w cos(α), z = w sin(α)."""
+        return w_n_kNm * math.cos(self._pente_rad), w_n_kNm * math.sin(self._pente_rad)
+
+    @property
+    def inclinaison_axe_y_rad(self) -> float:
+        """Section verticale : l'axe fort y reste vertical."""
+        return 0.0

@@ -21,6 +21,7 @@ id_produit        = "id_produit"
 libelle           = "libelle"
 statut_filtre     = "statut_filtre"
 L_max_m           = "L_max_m"
+classe_estimee    = "classe_estimee"   # True = classe de résistance non écrite sur l'article (estimée)
 # statut_ingestion = "statut_ingestion"   # absent de stock_charpente.csv
 # forme_section    = "forme_section"      # absent → fallback "rectangle"
 # d_mm             = "d_mm"              # absent

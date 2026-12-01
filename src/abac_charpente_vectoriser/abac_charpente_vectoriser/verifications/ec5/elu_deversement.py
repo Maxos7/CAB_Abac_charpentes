@@ -24,11 +24,11 @@ from ...protocoles.verification import ResultatVerification, VerificationELU
 
 
 class Deversement(VerificationELU):
-    """Indicateur de déversement — EC5 §6.3.3.
+    """Indicateur de déversement — EC5 §6.3.3 (information, pas un critère).
 
-    Retourne 1 - k_crit comme indicateur de réduction due au déversement.
-    Taux = 0 si k_crit = 1 (pas de déversement). Taux = 1 si k_crit = 0 (instable).
-    Ce n'est pas une vérification au sens strict mais un indicateur de risque.
+    Le déversement est déjà vérifié dans la flexion (``sigma_m_y`` divise par k_crit·f_m,d).
+    Le taux renvoyé ici est donc nul : il ne doit ni faire échouer un cas, ni apparaître comme
+    vérification déterminante. La valeur de k_crit reste disponible (colonne ``*_val_adim``).
     """
 
     @property
@@ -40,7 +40,7 @@ class Deversement(VerificationELU):
         return "EC5 §6.3.3"
 
     def calculer(self, espace) -> ResultatVerification:
-        """Retourne (1 - k_crit) comme indicateur de réduction par déversement.
+        """Taux nul ; ``valeur_intermediaire`` = k_crit (réduction par déversement).
 
         Shapes :
             k_crit_LM : (n_L, n_M) → (n_L, 1, n_M) broadcasté sur n_C
@@ -48,8 +48,8 @@ class Deversement(VerificationELU):
         n_L, n_C, n_M = espace.M_d_kNm.shape
         k_crit: np.ndarray = espace.k_crit_LM[:, np.newaxis, :]  # (n_L, 1, n_M)
 
-        # Taux = 1 - k_crit : indicateur de réduction. 0 = pas de déversement.
-        taux: np.ndarray = np.broadcast_to(1.0 - k_crit, (n_L, n_C, n_M)).copy()
+        # Taux nul : k_crit est une information, la vérification est dans sigma_m_y.
+        taux: np.ndarray = np.zeros((n_L, n_C, n_M))
         active: np.ndarray = np.ones((n_L, n_C, n_M), dtype=bool)
         k_crit_LCM: np.ndarray = np.broadcast_to(k_crit, (n_L, n_C, n_M)).copy()
 

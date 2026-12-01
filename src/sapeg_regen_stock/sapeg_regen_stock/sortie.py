@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -22,7 +23,7 @@ import pandas as pd
 from loguru import logger
 
 from sapeg_regen_stock.filtres import ConfigFiltre, ProduitExclu
-from sapeg_regen_stock.reglages import CAUSES_REJET, Profil
+from sapeg_regen_stock.reglages import CAUSES_REJET, EXCLUSIONS_CONFIG, Profil
 
 
 # ──── sortie ────────────────────────────────────────────────────────────────────────────────
@@ -39,21 +40,45 @@ def ligne_produit(produit: dict, profil: Profil, srt, empreinte: str) -> dict:
     return ligne
 
 
-def _ecrire(lignes: list[dict], colonnes: list[str], chemin: Path, srt) -> None:
+# Écritures différées : chaque CSV est d'abord écrit en « .tmp » ; `valider_ecritures` les renomme
+# tous ensemble. Une panne d'écriture laisse donc les stocks précédents intacts et cohérents.
+Etape = list  # liste de (fichier temporaire, fichier définitif)
+
+
+def _ecrire(lignes: list[dict], colonnes: list[str], chemin: Path, srt, etape: Etape) -> None:
     df = pd.DataFrame(lignes, columns=colonnes)
+    tmp = chemin.with_name(chemin.name + ".tmp")
     try:
         chemin.parent.mkdir(parents=True, exist_ok=True)
-        df.to_csv(chemin, sep=srt.separateur, encoding=srt.encodage, index=False)
+        df.to_csv(tmp, sep=srt.separateur, encoding=srt.encodage, index=False)
     except Exception as e:
         logger.error(f"Impossible d'écrire {chemin} : {e}")
+        abandonner_ecritures(etape + [(tmp, chemin)])
+        sys.exit(4)
+    etape.append((tmp, chemin))
+
+
+def abandonner_ecritures(etape: Etape) -> None:
+    for tmp, _ in etape:
+        tmp.unlink(missing_ok=True)
+
+
+def valider_ecritures(etape: Etape) -> None:
+    """Remplace les fichiers définitifs par les fichiers temporaires (code 4 si le remplacement échoue)."""
+    try:
+        for tmp, chemin in etape:
+            os.replace(tmp, chemin)
+    except OSError as e:
+        logger.error(f"Impossible de remplacer {chemin} : {e}")
+        abandonner_ecritures(etape)
         sys.exit(4)
 
 
-def ecrire_stock_enrichi(produits: list[dict], profil: Profil, srt, empreinte: str) -> None:
-    """Écrit le stock enrichi du profil (écrasement)."""
+def ecrire_stock_enrichi(produits: list[dict], profil: Profil, srt, empreinte: str, etape: Etape) -> None:
+    """Prépare l'écriture du stock enrichi du profil (effective à `valider_ecritures`)."""
     lignes = [ligne_produit(p, profil, srt, empreinte) for p in produits]
-    _ecrire(lignes, profil.colonnes, profil.sortie, srt)
-    logger.info(f"[{profil.nom}] stock enrichi écrit : {len(produits)} produits -> {profil.sortie}")
+    _ecrire(lignes, profil.colonnes, profil.sortie, srt, etape)
+    logger.info(f"[{profil.nom}] stock enrichi préparé : {len(produits)} produits -> {profil.sortie}")
 
 
 def ecrire_csv_filtre(
@@ -63,8 +88,9 @@ def ecrire_csv_filtre(
     profil: Profil,
     srt,
     empreinte: str,
+    etape: Etape,
 ) -> None:
-    """Écrit le CSV d'un filtre : produits retenus, puis produits exclus avec la règle violée."""
+    """Prépare le CSV d'un filtre : produits retenus, puis produits exclus avec la règle violée."""
     lignes = [ligne_produit(p, profil, srt, empreinte) for p in produits]
     lignes += [
         {
@@ -76,7 +102,7 @@ def ecrire_csv_filtre(
         for ex in exclus
     ]
     chemin = Path(filtre.sortie)
-    _ecrire(lignes, profil.colonnes_filtre, chemin, srt)
+    _ecrire(lignes, profil.colonnes_filtre, chemin, srt, etape)
     logger.info(f"Filtre '{filtre.nom}' : {len(produits)} retenus -> {chemin}")
 
 
@@ -188,7 +214,10 @@ def ecrire_meta(
         },
     }
     dossier.mkdir(parents=True, exist_ok=True)
-    (dossier / "regen_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    cible = dossier / "regen_meta.json"
+    tmp = cible.with_name(cible.name + ".tmp")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, cible)
 
 
 # ──── controles ─────────────────────────────────────────────────────────────────────────────
@@ -205,7 +234,7 @@ def verifier_garde_fous(bilan: Counter, ctrl) -> list[str]:
         )
 
     if perimetre > 0:
-        rejets_total = sum(bilan.get(c, 0) for c in CAUSES_REJET)
+        rejets_total = sum(bilan.get(c, 0) for c in CAUSES_REJET if c not in EXCLUSIONS_CONFIG)
         pct_total = 100.0 * rejets_total / perimetre
         if pct_total > ctrl.rejet_total_max_pct:
             violations.append(

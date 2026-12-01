@@ -70,7 +70,7 @@ def test_flexion_solive_elu_permanent():
         "Solive", mat, 4.0, usage="plancher_courant", pente_deg=0.0, entraxe_m=0.6,
         g_k_kNm2=0.67, g2_k_kNm2=0.17, q_k_kNm2=1.5, categorie_q="A",
     )
-    g_pp = 350 * 9.81e-3 * (63 * 225 / 1e6)  # ρ_k [kg/m³] × g × A [m²] → kN/m
+    g_pp = 420 * 9.81e-3 * (63 * 225 / 1e6)  # ρ_mean = 1,2 ρ_k [kg/m³] × g × A [m²] → kN/m
     assert float(ch["g_pp_kNm"][0]) == pytest.approx(g_pp, rel=1e-3)
     # ELU G+Q : q_d = 1,35 (G1+pp+G2) + 1,5 Q ; kmod moyen terme 0,8 ; γM 1,3
     G = (0.67 - 0.17) * 0.6 + g_pp + 0.17 * 0.6
@@ -78,8 +78,9 @@ def test_flexion_solive_elu_permanent():
     sigma = qd * 4.0**2 / 8 / (63 * 225**2 / 6 / 1e3) * 1e3
     assert float(val["sigma_m_y"][0, 0]) == pytest.approx(sigma, rel=1e-6)
     fmd = 0.8 * 24 / 1.3
-    # déversement (l_ef = L = 4 m) : λ_rel,m = √(f_m,k / σ_m,crit), zone 0,75 < λ ≤ 1,4
-    lam = math.sqrt(24 / (0.78 * 63**2 * 7400 / (225 * 4000)))
+    # déversement : l_ef = 0,9 L + 2 h (EC5 Tab. 6.1) ; λ_rel,m = √(f_m,k / σ_m,crit)
+    l_ef = 0.9 * 4000 + 2 * 225
+    lam = math.sqrt(24 / (0.78 * 63**2 * 7400 / (225 * l_ef)))
     assert 0.75 < lam <= 1.4
     k_crit = 1.56 - 0.75 * lam
     assert float(taux["sigma_m_y"][0, 0]) == pytest.approx(sigma / (k_crit * fmd), rel=1e-6)
@@ -168,3 +169,215 @@ def test_k_crit_deversement_ec5_6_3_3():
     lam = math.sqrt(24 / sigma)
     assert lam > 1.4
     assert k[1, 0] == pytest.approx(1 / lam**2, rel=1e-9)
+
+
+def test_k_crit_longueur_efficace_rive_comprimee():
+    """l_ef = 0,9 l + 2 h quand la charge est sur la rive comprimée."""
+    from abac_charpente_vectoriser.ec5.proprietes import calculer_k_crit_LM
+
+    mat = _c24(50, 300)
+    L = np.array([6.0])
+    k = calculer_k_crit_LM(L, [mat], L, charge_rive_comprimee=True)
+    lam = math.sqrt(24 / (0.78 * 50**2 * 7400 / (300 * (0.9 * 6000 + 600))))
+    assert k[0, 0] == pytest.approx(1 / lam**2, rel=1e-9)
+
+
+# ── Combinaisons EC0 ──────────────────────────────────────────────────────────
+def _combos(**kw):
+    cfg = ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive", **kw)
+    return {c.id_combinaison: c for c in generer_combinaisons(cfg)}
+
+
+def test_els_caracteristique_accompagnement_psi0():
+    c = _combos(q_k_kNm2=1.5, categorie_q="A", s_k_kNm2=0.45)
+    assert c["ELS_CAR_G+Q"].psi_accomp == {"S": 0.5}
+    assert c["ELS_CAR_G+S"].psi_accomp == {"Q": 0.7}  # ψ0 (et non ψ1 = 0,5)
+    assert c["ELU_STR_G+Q"].gamma_Q_accomp == 1.5
+
+
+def test_pas_de_combinaison_dupliquee():
+    ids = [c.id_combinaison for c in generer_combinaisons(
+        ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive"))]
+    assert len(ids) == len(set(ids))
+
+
+def test_durees_de_charge_et_altitude():
+    # neige ≤ 1000 m : court terme ; Q cat. A : moyen terme ; la combinaison prend la plus courte
+    c = _combos(q_k_kNm2=1.5, categorie_q="A", s_k_kNm2=0.45)
+    assert c["ELU_STR_G+S"].duree_charge == "court_terme"
+    assert c["ELU_STR_G+Q"].duree_charge == "court_terme"  # S accompagne (ψ0 > 0)
+    # catégorie E : long terme
+    assert _combos(q_k_kNm2=5.0, categorie_q="E")["ELU_STR_G+Q"].duree_charge == "long_terme"
+    # altitude > 1000 m : neige moyen terme, ψ0 = 0,7
+    c = _combos(s_k_kNm2=1.0, altitude_m=1500.0)
+    assert c["ELU_STR_G+S"].duree_charge == "moyen_terme"
+    # forçage TOML de la durée de Q
+    c = _combos(q_k_kNm2=1.5, categorie_q="A", duree_charge_q="long_terme")
+    assert c["ELU_STR_G+Q"].duree_charge == "long_terme"
+
+
+def test_portees_incoherentes_refusees():
+    with pytest.raises(ValueError):
+        ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive",
+                         L_min_m=5.0, L_max_m=2.0)
+
+
+def test_poids_propre_option_caracteristique():
+    mat = _c24(63, 225)
+    _, ch, *_ = _calcul("Solive", mat, 4.0, usage="solive", entraxe_m=0.6,
+                        poids_propre_masse_volumique="caracteristique")
+    assert float(ch["g_pp_kNm"][0]) == pytest.approx(350 * 9.81e-3 * 63 * 225 / 1e6, rel=1e-9)
+
+
+def test_fleche_second_oeuvre_inclut_fluage_variable():
+    """w_2 = w_inst(G2 + Q) + k_def (G1 + G2 + ψ2 Q) ; G1 déjà déformé avant le second œuvre."""
+    mat = _c24(63, 225)
+    _, ch, _, _, (_, _, val) = _calcul(
+        "Solive", mat, 4.0, usage="plancher_courant", pente_deg=0.0, entraxe_m=0.6,
+        g_k_kNm2=0.67, g2_k_kNm2=0.17, q_k_kNm2=1.5, categorie_q="A", second_oeuvre=True,
+    )
+    E, I, kd, psi2 = 11000.0, mat.I_y_cm4, 0.6, 0.3
+    G1 = float(ch["g_pp_kNm"][0]) + ch["g_kNm"]
+    G2, Q = ch["g2_kNm"], ch["q_kNm"]
+    attendu = _w(G2 + Q, 4.0, E, I) + kd * _w(G1 + G2 + psi2 * Q, 4.0, E, I)
+    assert float(val["w_2"][0, 0]) == pytest.approx(attendu, rel=1e-6)
+
+
+# ── Vent ⊥ au rampant, soulèvement, effort normal chevron, aplomb ─────────────
+def _idx(espace, id_combinaison: str) -> int:
+    return [c.id_combinaison for c in espace.combinaisons].index(id_combinaison)
+
+
+def _vent_cfg(typ: str, **kw):
+    cfg = dict(usage="panne_standard", pente_deg=30.0, entraxe_m=1.2, g_k_kNm2=0.4,
+               w_k_kNm2=0.5, double_flexion=True, fleches_double=True)
+    cfg.update(kw)
+    return _calcul(typ, _c24(100, 300), 4.0, **cfg)
+
+
+def test_vent_perpendiculaire_panne_deversee():
+    """Vent ⊥ rampant : q_y = 1,35·G·cosα + 1,5·W ; q_z = 1,35·G·sinα (pas de cos/sin sur W)."""
+    cfg, ch, e, *_ = _vent_cfg("PanneDeversee")
+    a = math.radians(30)
+    G = ch["g_pp_kNm"][0] + ch["g_kNm"] + ch["g2_kNm"]
+    assert ch["w_kNm"] == pytest.approx(0.5 * 0.8 * 1.2)
+    i = _idx(e, "ELU_STR_G+W")
+    qy = 1.35 * G * math.cos(a) + 1.5 * ch["w_kNm"]
+    qz = 1.35 * G * math.sin(a)
+    assert float(e.M_y_kNm[0, i, 0]) == pytest.approx(qy * 16 / 8, rel=1e-9)
+    assert float(e.M_z_kNm[0, i, 0]) == pytest.approx(qz * 16 / 8, rel=1e-9)
+    assert float(e.k_mod_CM[i, 0]) == 1.1  # vent : instantané
+
+
+def test_vent_soulevement_g_favorable():
+    cfg, ch, e, *_ = _vent_cfg("PanneDeversee")
+    a = math.radians(30)
+    G = ch["g_pp_kNm"][0] + ch["g_kNm"] + ch["g2_kNm"]
+    i = _idx(e, "ELU_STR_Gfav+W")
+    assert e.combinaisons[i].sens_vent == -1
+    w_up = 0.5 * 0.6 * 1.2
+    assert ch["w_soulev_kNm"] == pytest.approx(w_up)
+    qy = 1.0 * G * math.cos(a) - 1.5 * w_up  # soulèvement net
+    assert qy < 0
+    assert float(e.M_y_kNm[0, i, 0]) == pytest.approx(abs(qy) * 2.0, rel=1e-9)  # |M| = |q| L²/8
+
+
+def test_cpe_surcharge_toml():
+    _, ch, *_ = _vent_cfg("PanneDeversee", c_pe_pression=1.0, c_pe_depression=0.9)
+    assert ch["w_kNm"] == pytest.approx(0.5 * 1.0 * 1.2)
+    assert ch["w_soulev_kNm"] == pytest.approx(0.5 * 0.9 * 1.2)
+
+
+def test_chevron_effort_normal_et_charge_perpendiculaire():
+    cfg, ch, e, *_ = _vent_cfg("Chevron", usage="chevron", w_k_kNm2=0.0, s_k_kNm2=0.45,
+                               double_flexion=False, fleches_double=False)
+    a = math.radians(30)
+    i = _idx(e, "ELU_STR_G+S")
+    q_vert = (1.35 * (ch["g_pp_kNm"][0] + ch["g_kNm"] + ch["g2_kNm"]) + 1.5 * ch["s_kNm"])
+    assert float(e.q_d_kNm[0, i, 0]) == pytest.approx(q_vert * math.cos(a), rel=1e-9)
+    assert float(e.N_d_kN[0, i, 0]) == pytest.approx(-q_vert * math.sin(a) * 4.0, rel=1e-9)
+    assert float(e.M_d_kNm[0, i, 0]) == pytest.approx(q_vert * math.cos(a) * 2.0, rel=1e-9)
+
+
+def test_panne_aplomb_vent_et_equilibre():
+    """Aplomb : y vertical. Gravité : q_z = q·tanα ; vent ⊥ rampant : y = w cosα, z = w sinα."""
+    cfg, ch, e, *_ = _vent_cfg("PanneAplomb")
+    a = math.radians(30)
+    G = ch["g_pp_kNm"][0] + ch["g_kNm"] + ch["g2_kNm"]
+    i = _idx(e, "ELU_STR_G+W")
+    w = ch["w_kNm"]
+    qy = 1.35 * G + 1.5 * w * math.cos(a)
+    qz = 1.35 * G * math.tan(a) + 1.5 * w * math.sin(a)
+    assert float(e.M_y_kNm[0, i, 0]) == pytest.approx(qy * 2.0, rel=1e-9)
+    assert float(e.M_z_kNm[0, i, 0]) == pytest.approx(qz * 2.0, rel=1e-9)
+    assert e.inclinaison_axe_y_rad == 0.0
+
+
+# ── Corrections d'audit ───────────────────────────────────────────────────────
+def test_deversement_n_est_pas_un_taux():
+    """k_crit est une information : taux nul, jamais vérification déterminante."""
+    *_, (taux, _, val), _ = _calcul("Solive", _c24(45, 300), 8.0, usage="solive", g_k_kNm2=0.3,
+                                    q_k_kNm2=0.1, categorie_q="A")
+    assert float(taux["k_crit"].max()) == 0.0
+    assert float(val["k_crit"][0, 0]) < 1.0  # le déversement réduit bien la résistance
+    # la flexion en tient compte : σ / (k_crit · f_md)
+    assert float(taux["sigma_m_y"][0, 0]) > 0.0
+
+
+def test_chevron_flexion_compression_avec_flambement():
+    """EC5 §6.3.2 (6.23)/(6.24) aussi en flexion simple : σc/(kc f_c0) + σm,y/f_m (+ k_m σm,y)."""
+    cfg, ch, e, (taux, *_), _ = _vent_cfg("Chevron", usage="chevron", w_k_kNm2=0.0, s_k_kNm2=0.45,
+                                          double_flexion=False, fleches_double=False)
+    i = _idx(e, "ELU_STR_G+S")
+    sig_c = abs(float(e.N_d_kN[0, i, 0])) / (100 * 300 / 100) * 10  # A = 300 cm² → MPa
+    sig_m = float(e.M_d_kNm[0, i, 0]) / e.W_y_cm3_arr[0] * 1e3
+    fc, fm = float(e.f_c0_d_CM[i, 0]), float(e.f_m_d_CM[i, 0])
+    kc_y, kc_z = float(e.k_c_y_LM[0, 0]), float(e.k_c_z_LM[0, 0])
+    assert float(taux["eta_fdc_y"][0, 0]) >= sig_c / (kc_y * fc) + sig_m / fm - 1e-9
+    # elle est active et ne contredit pas la flexion simple : taux combiné ≥ flexion seule
+    assert float(taux["eta_fdc_y"][0, 0]) >= float(taux["sigma_m_y"][0, 0]) - 1e-9
+    assert float(taux["eta_fdc_z"][0, 0]) >= 0.7 * sig_m / fm + sig_c / (kc_z * fc) - 1e-9
+
+
+def test_compression_oblique_seulement_pour_le_chevron():
+    *_, (taux_ch, *_), _ = _vent_cfg("Chevron", usage="chevron", double_flexion=False, fleches_double=False)
+    *_, (taux_pa, *_), _ = _vent_cfg("PanneDeversee")
+    assert float(taux_ch["sigma_c_alpha"].max()) > 0.0
+    assert float(taux_pa["sigma_c_alpha"].max()) == 0.0
+
+
+def test_compression_oblique_hankinson_ec5_6_16():
+    """f_c,α,d = f_c0 / ( f_c0/(kc90·f_c90) sin²α + cos²α ) ; σ = V·1000 / (b·l_appui)."""
+    cfg, ch, e, (taux, _, val), _ = _vent_cfg(
+        "Chevron", usage="chevron", double_flexion=False, fleches_double=False, k_c90=1.5
+    )
+    i = _idx(e, "ELU_STR_G+W")
+    a = math.radians(30)
+    fc0, fc90 = float(e.f_c0_d_CM[i, 0]), float(e.f_c90_d_CM[i, 0])
+    f_alpha = fc0 / (fc0 / (1.5 * fc90) * math.sin(a) ** 2 + math.cos(a) ** 2)
+    sigma = float(e.V_d_kN[0, i, 0]) * 1000 / (100 * 50)
+    attendu = sigma / f_alpha
+    # la combinaison déterminante peut différer : le taux max ELU est au moins celui de ELU_STR_G+W
+    assert float(taux["sigma_c_alpha"][0, 0]) >= attendu - 1e-9
+
+
+def test_g_k_inferieur_a_g2_refuse():
+    with pytest.raises(ValueError, match="g_k"):
+        ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive",
+                         g_k_kNm2=0.1, g2_k_kNm2=0.17)
+    # liste : la plus petite charge doit couvrir la plus grande G2
+    with pytest.raises(ValueError, match="g_k"):
+        ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive",
+                         g_k_kNm2=[0.3, 0.1], g2_k_kNm2=[0.17])
+    ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive",
+                     g_k_kNm2=[0.3, 0.2], g2_k_kNm2=[0.17])
+
+
+def test_altitude_multi_valuee_developpee():
+    from abac_charpente_vectoriser.moteur_vect import _developper_produit_cartesien
+
+    combos = _developper_produit_cartesien(
+        {"id_config_calcul": "t", "type_poutre": "Solive", "usage": "solive",
+         "altitude_m": [200.0, 1200.0]}
+    )
+    assert sorted(c["altitude_m"] for c in combos) == [200.0, 1200.0]

@@ -25,6 +25,7 @@ les composantes de charge q_y et q_z via ``TypePoutreVect.decomposer_charges()``
 
 from __future__ import annotations
 
+import math
 from importlib.resources import files
 
 import numpy as np
@@ -121,6 +122,7 @@ def construire_espace(
     q_kNm: float = charges_k["q_kNm"]  # type: ignore[assignment]
     s_kNm: float = charges_k["s_kNm"]  # type: ignore[assignment]
     w_kNm: float = charges_k["w_kNm"]  # type: ignore[assignment]
+    w_soulev_kNm: float = charges_k["w_soulev_kNm"]  # type: ignore[assignment]
 
     classe_service: int = int(_sc(config.classe_service))
 
@@ -132,7 +134,9 @@ def construire_espace(
     )
 
     l_dev_m: np.ndarray = type_poutre.longueur_deversement_m(longueurs_m)
-    k_crit_LM: np.ndarray = calculer_k_crit_LM(longueurs_m, materiaux, l_dev_m)
+    k_crit_LM: np.ndarray = calculer_k_crit_LM(
+        longueurs_m, materiaux, l_dev_m, config.deversement_charge_rive_comprimee
+    )
     k_c_y_LM: np.ndarray
     k_c_z_LM: np.ndarray
     k_c_y_LM, k_c_z_LM = calculer_k_c_LM(longueurs_m, materiaux)
@@ -159,7 +163,7 @@ def construire_espace(
     )
     q_accomp_C: np.ndarray = np.array(
         [
-            _charge_accompagnement(c.type_charge_principale, q_kNm, s_kNm, w_kNm)
+            _charge_accompagnement(c, q_kNm, s_kNm, w_kNm)
             for c in combinaisons
         ],
         dtype=float,
@@ -174,29 +178,41 @@ def construire_espace(
     q_princ_1C1: np.ndarray = q_princ_C[np.newaxis, :, np.newaxis]
     q_accomp_1C1: np.ndarray = q_accomp_C[np.newaxis, :, np.newaxis]
 
-    q_d_LCM: np.ndarray = (
+    # Charges verticales (G, G2, Q, S) ; le vent est traité à part (⊥ au rampant)
+    q_vert_LCM: np.ndarray = np.broadcast_to(
         gamma_G_1C1 * (g_pp_11M + g_kNm)
         + gamma_G2_1C1 * g2_kNm
         + gamma_Q1_1C1 * q_princ_1C1
-        + gamma_Qa_1C1 * q_accomp_1C1
+        + gamma_Qa_1C1 * q_accomp_1C1,
+        (n_L, n_C, n_M),
+    ).copy()
+
+    # Vent signé par combinaison : pression (+) ou soulèvement (−), ⊥ au rampant
+    vent_C: np.ndarray = np.array(
+        [_vent_combinaison(c, w_kNm, w_soulev_kNm) for c in combinaisons], dtype=float
     )
-    q_d_LCM = np.broadcast_to(q_d_LCM, (n_L, n_C, n_M)).copy()
+    vent_1C1: np.ndarray = vent_C[np.newaxis, :, np.newaxis]
 
-    q_y_LCM: np.ndarray
-    q_z_LCM: np.ndarray
-    q_y_LCM, q_z_LCM = type_poutre.decomposer_charges(q_d_LCM)
+    q_y_v, q_z_v = type_poutre.decomposer_charges(q_vert_LCM)
+    w_y, w_z = type_poutre.decomposer_vent(vent_1C1)
+    q_y_LCM: np.ndarray = q_y_v + w_y  # signé : < 0 si soulèvement dominant
+    q_z_LCM: np.ndarray = q_z_v + w_z
 
+    # Les sollicitations sont prises en valeur absolue (soulèvement net possible).
+    # q_d = composante ⊥ à l'axe fort : sert aux moments (flexion simple) et aux flèches.
+    q_d_LCM: np.ndarray = q_y_LCM
     L2_L11: np.ndarray = longueurs_m[:, np.newaxis, np.newaxis] ** 2
-    M_d_LCM: np.ndarray = q_d_LCM * L2_L11 / 8.0
-    V_d_LCM: np.ndarray = q_d_LCM * L_L11 / 2.0
+    M_d_LCM: np.ndarray = np.abs(q_y_LCM) * L2_L11 / 8.0
+    V_d_LCM: np.ndarray = np.hypot(q_y_LCM, q_z_LCM) * L_L11 / 2.0
 
     M_y_LCM: np.ndarray | None = None
     M_z_LCM: np.ndarray | None = None
     if type_poutre.double_flexion_active:
-        M_y_LCM = q_y_LCM * L2_L11 / 8.0
-        M_z_LCM = q_z_LCM * L2_L11 / 8.0
+        M_y_LCM = np.abs(q_y_LCM) * L2_L11 / 8.0
+        M_z_LCM = np.abs(q_z_LCM) * L2_L11 / 8.0
 
-    N_d_LCM: np.ndarray | None = type_poutre.effort_normal_kN(longueurs_m, n_C, n_M)
+    N_d_LCM: np.ndarray | None = type_poutre.effort_normal_kN(q_vert_LCM, longueurs_m)
+    fy, fz = (float(x[0]) for x in type_poutre.decomposer_charges(np.ones(1)))
 
     # ── Charge permanente quasi-permanente pour ELS fluage ───────────────────────
     q_G_qperm_LCM: np.ndarray = (g_pp_kNm[np.newaxis, np.newaxis, :] + g_kNm) * np.ones(
@@ -267,16 +283,31 @@ def construire_espace(
         fleches_double=config.fleches_double or config.double_flexion,
         contre_fleche_mm=float(config.contre_fleche_mm),
         els_mask=els_mask,
+        facteur_y=fy,
+        facteur_z=fz,
+        inclinaison_axe_y_rad=type_poutre.inclinaison_axe_y_rad,
+        compression_oblique=type_poutre.fil_selon_rampant,
     )
 
 
 def _charge_principale(type_ch: str, q: float, s: float, w: float) -> float:
-    """Retourne la charge caractéristique de la charge variable principale."""
-    mapping: dict[str, float] = {"Q": q, "S": s, "W": w}
-    return mapping[type_ch]
+    """Charge verticale variable principale (le vent est traité à part : ⊥ au rampant)."""
+    return {"Q": q, "S": s, "W": 0.0}[type_ch]
 
 
-def _charge_accompagnement(type_ch_princ: str, q: float, s: float, w: float) -> float:
-    """Retourne la somme des charges variables d'accompagnement (hors principale)."""
-    toutes: dict[str, float] = {"Q": q, "S": s, "W": w}
-    return sum(v for k, v in toutes.items() if k != type_ch_princ)
+def _charge_accompagnement(
+    comb: CombinaisonEC0Vect, q: float, s: float, w: float
+) -> float:
+    """Charges verticales d'accompagnement pondérées par ψ (hors vent)."""
+    charges: dict[str, float] = {"Q": q, "S": s}
+    return sum(psi * charges[k] for k, psi in comb.psi_accomp.items() if k in charges)
+
+
+def _vent_combinaison(comb: CombinaisonEC0Vect, w_pression: float, w_soulev: float) -> float:
+    """Vent signé de la combinaison (kN/m ⊥ rampant) : γ_Q1·W (principal) ou ψ·W (accompagnement)."""
+    w: float = w_soulev if comb.sens_vent < 0 else w_pression
+    if comb.type_charge_principale == "W" and comb.gamma_Q1 > 0:
+        poids: float = comb.gamma_Q1
+    else:
+        poids = comb.gamma_Q_accomp * comb.psi_accomp.get("W", 0.0)
+    return comb.sens_vent * poids * w

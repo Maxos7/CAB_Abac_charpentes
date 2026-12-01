@@ -165,7 +165,7 @@ class Extracteur:
         if classe:
             return sortie
         if self.ch.cols.classe:
-            classe, _ = self._classe_lue(str(ligne[self.ch.cols.classe]))
+            classe, _ = self._classe_lue(texte_cellule(ligne[self.ch.cols.classe]))
             if classe:
                 return {**sortie, "classe_resistance": classe, "classe_dans_libelle": False}
 
@@ -204,7 +204,18 @@ class Extracteur:
 
     def _s_essence(self, i, spec, ligne, ctx, attrs):
         essence = self._essence(ctx.texte)
-        if essence == self.ch.cfg.essences.autre:
+        autre = self.ch.cfg.essences.autre
+        if essence == autre:
+            # Libellé muet : l'essence se lit dans le nom de la catégorie (ex. « Épicéa non Sec »).
+            for code in ctx.codes:
+                for libelle_cat in self.ch.arbre.libelles(code):
+                    essence = self._essence(libelle_cat)
+                    if essence != autre:
+                        self.ch.bilan["essence_depuis_categorie"] += 1
+                        break
+                if essence != autre:
+                    break
+        if essence == autre:
             self.ch.bilan["essence_autre"] += 1
         return {"essence": essence}
 
@@ -212,7 +223,7 @@ class Extracteur:
     @staticmethod
     def _convertir(brut, type_: str):
         """Convertit vers le type demandé ; None si impossible ou vide."""
-        if brut is None:
+        if brut is None or (isinstance(brut, float) and brut != brut):  # None ou NaN (cellule vide)
             return None
         if isinstance(brut, str):
             brut = brut.strip()
@@ -264,6 +275,13 @@ class Extracteur:
             self.ch.rejeter("attribut_invalide", f"{spec['nom']}='{valeur}'")
             return None
         return {spec["nom"]: valeur}
+
+
+def texte_cellule(valeur) -> str:
+    """Texte d'une cellule du CSV ; vide si la cellule est vide (NaN pandas), jamais « nan »."""
+    if valeur is None or (isinstance(valeur, float) and valeur != valeur):
+        return ""
+    return str(valeur).strip()
 
 
 def nouveau_contexte(**kw) -> SimpleNamespace:
@@ -426,7 +444,7 @@ class _Chargeur:
             self.bilan["dans_perimetre"] += 1
 
         if self.unites_ok and self.cols.unite_vente:
-            unite = str(ligne.get(self.cols.unite_vente, "")).strip().lower()
+            unite = texte_cellule(ligne.get(self.cols.unite_vente)).lower()
             if unite not in self.unites_ok:
                 self.rejeter("unite_vente_non_acceptee", f"unité '{unite}'")
                 return False
@@ -442,17 +460,15 @@ class _Chargeur:
     # ── ligne complète ──────────────────────────────────────────────────────────────────────────
     def traiter(self, idx: int, ligne: dict) -> dict | None:
         c, cfg = self.cols, self.cfg
-        id_produit = str(ligne.get(c.code_article, f"LIGNE_{idx}")).strip()
-        libelle = reparer_mojibake(str(ligne[c.designation]).strip()) if c.designation else ""
-        categories = str(ligne.get(c.categories, "")) if c.categories else ""
-        if categories == "nan":
-            categories = ""
+        id_produit = texte_cellule(ligne.get(c.code_article)) or f"LIGNE_{idx}"
+        libelle = reparer_mojibake(texte_cellule(ligne[c.designation])) if c.designation else ""
+        categories = texte_cellule(ligne.get(c.categories)) if c.categories else ""
         ctx = nouveau_contexte(
             id_produit=id_produit,
             ligne_csv=int(idx) + 2,  # +2 : 1 pour l'en-tête, 1 pour base-1
             libelle=libelle,
             # texte analysé par les extracteurs : le libellé, ou à défaut le code article
-            texte=libelle if c.designation else str(ligne.get(c.code_article, "")),
+            texte=libelle if c.designation else texte_cellule(ligne.get(c.code_article)),
             categories=categories,
             codes=[k.strip().upper() for k in categories.split("@") if k.strip()],
         )
@@ -463,17 +479,19 @@ class _Chargeur:
         if id_produit in self.vus:
             self.rejeter("id_produit_en_double", niveau="warning")
             return None
-        self.vus.add(id_produit)
 
         attributs = self.extracteur.extraire(ligne, ctx)
         if attributs is None:
             return None
+        # Marqué « vu » seulement une fois retenu : une ligne rejetée plus haut ne fait pas
+        # disparaître un doublon valide du même article.
+        self.vus.add(id_produit)
 
         dispo = cfg.disponibilite
-        disponible = str(ligne.get(c.disponibilite, "")).strip().lower() in dispo.valeurs_vraies
+        disponible = texte_cellule(ligne.get(c.disponibilite)).lower() in dispo.valeurs_vraies
         stocke = None
         if c.stocke:
-            stocke = str(ligne.get(c.stocke, "")).strip().lower().startswith(dispo.prefixe_stocke)
+            stocke = texte_cellule(ligne.get(c.stocke)).lower().startswith(dispo.prefixe_stocke)
             if disponible != stocke:
                 self.bilan["commandable_different_de_stocke"] += 1
 
@@ -481,7 +499,7 @@ class _Chargeur:
         if premier:
             famille = self.arbre.chemin(premier)
         elif c.famille and c.famille != c.categories:
-            famille = reparer_mojibake(str(ligne[c.famille]).strip())
+            famille = reparer_mojibake(texte_cellule(ligne[c.famille]))
         else:
             famille = categories or "INCONNU"
 
@@ -490,10 +508,10 @@ class _Chargeur:
             "libelle": ctx.texte,
             "famille": famille,
             "categories": categories,
-            "fournisseur": reparer_mojibake(str(ligne[c.fournisseur]).strip()) if c.fournisseur else "",
+            "fournisseur": reparer_mojibake(texte_cellule(ligne[c.fournisseur])) if c.fournisseur else "",
             "disponible": disponible,
             "stocke": stocke,
-            "produit_statut": str(ligne.get(c.statut, "")).strip() if c.statut else "",
+            "produit_statut": texte_cellule(ligne.get(c.statut)) if c.statut else "",
             "ligne_csv_source": ctx.ligne_csv,
             **attributs,
         }

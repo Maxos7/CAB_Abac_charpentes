@@ -13,7 +13,7 @@
 | $W_{inst}(Q)$ | Flèche instantanée (AN française) | Flèche sous **charges variables seules** (Q+S) — critère de confort |
 | $w_{fin}$ | Flèche finale | $w_G \cdot (1+k_{def}) + w_Q \cdot (1+\psi_2 \cdot k_{def})$ — EC5 §7.2(2) eq.(7.3) |
 | $W_{net,fin}$ | Flèche nette finale | $w_{fin} - w_c$ où $w_c$ est la contre-flèche |
-| $W_{tot,2}$ | Flèche second-œuvre | $w_Q + k_{def} \cdot (w_G + w_{G2})$ — flèche après pose du second-œuvre |
+| $W_{tot,2}$ | Flèche second-œuvre | $w_{inst}(G_2+Q) + k_{def}\cdot w(G_1+G_2+\psi_2 Q) = w_{fin} - w_{inst}(G_1)$ — flèche après pose du second-œuvre |
 
 **Rappel AN française (§2.3.1 CODIFAB N°1951) :**
 > « L'AN française apporte deux modifications supplémentaires en introduisant la flèche
@@ -82,7 +82,7 @@ Pour une panne déversée à angle $\alpha$ avec `double_flexion=True` :
 $$q_{G,y} = q_G \cdot r_y, \quad q_{G,z} = q_G \cdot r_z$$
 $$q_{G2,y} = q_{G2} \cdot r_y, \quad q_{G2,z} = q_{G2} \cdot r_z$$
 $$q_{Q,y} = \max(q_{d,y} - q_{G,y}, 0), \quad q_{Q,z} = \max(q_{d,z} - q_{G,z}, 0)$$
-$$W_{tot,2,y} = w_{Q,y} + k_{def}(w_{G,y} + w_{G2,y})$$
+$$W_{tot,2,y} = w_{inst,y}(G_2+Q) + k_{def}\,w_y(G_1+G_2+\psi_2 Q)$$
 $$W_{tot,2} = W_{tot,2,y} \cos\alpha + W_{tot,2,z} \sin\alpha$$
 
 ---

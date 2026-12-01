@@ -321,6 +321,12 @@ Les champs marqués **multi-val.** acceptent un scalaire ou une liste → produi
 | `s_k_kNm2` | float | Non | `0.0` | Oui | Charges neige S [kN/m²] (projection horizontale) |
 | `w_k_kNm2` | float | Non | `0.0` | Oui | Pression vent W [kN/m²] |
 | `type_toiture_vent` | str | Non | `"1_pan"` | Non | `"1_pan"`, `"2_pans"`, `"terrasse"` |
+| `c_pe_pression` | float | Non | CSV (0,8) | Non | Force c_pe en pression (vent ⊥ rampant) |
+| `c_pe_depression` | float | Non | CSV (0,6) | Non | Force c_pe en soulèvement : active la combinaison G favorable `ELU_STR_Gfav+W` (valeur par défaut simplifiée, à valider) |
+| `altitude_m` | float | Non | `200.0` | Oui | > 1000 m : ψ « neige_altitude » et neige en moyen terme (la valeur de `s_k_kNm2` reste à fournir) |
+| `duree_charge_q` | str | Non | selon `categorie_q` | Non | Force la durée de Q : `permanent`, `long_terme`, `moyen_terme`, `court_terme`, `instantane` (cat. E = long terme par défaut) |
+| `poids_propre_masse_volumique` | str | Non | `"moyenne"` | Non | `"moyenne"` (ρ_mean, EN 338) ou `"caracteristique"` (ρ_k) |
+| `deversement_charge_rive_comprimee` | bool | Non | `true` | Non | `true` : l_ef = 0,9·l + 2·h (EC5 Tab. 6.1) ; `false` : l_ef = l |
 | `double_flexion` | bool | Non | `false` | Non | Active vérifications double flexion ELU §6.1.6 |
 | `fleches_double` | bool | Non | `false` | Non | Active calcul bi-axe ELS flèche (forcé `true` si `double_flexion=true`) |
 | `contre_fleche_mm` | float | Non | `0.0` | Non | Pré-cambrure soustraite de w_fin et w_2 [mm] |
@@ -362,7 +368,7 @@ g_k_kNm2          = [0.40]
 g2_k_kNm2         = [0.17]   # second œuvre/fragile (si second_oeuvre = true)
 q_k_kNm2          = 0.0
 categorie_q       = "H"
-s_k_kNm2          = 0.36
+s_k_kNm2          = 0.45   # neige au sol (μ1 appliqué par le code)
 w_k_kNm2          = 0.0
 
 double_flexion             = true
@@ -392,7 +398,7 @@ classe_service    = 1
 g_k_kNm2          = 0.40
 q_k_kNm2          = 0.0
 categorie_q       = "H"
-s_k_kNm2          = 0.36
+s_k_kNm2          = 0.45   # neige au sol (μ1 appliqué par le code)
 w_k_kNm2          = 0.0
 
 entraxe_antideversement_mm = 0.0
@@ -446,7 +452,7 @@ classe_service    = 1
 g_k_kNm2          = 0.30
 q_k_kNm2          = 0.0
 categorie_q       = "H"
-s_k_kNm2          = 0.36
+s_k_kNm2          = 0.45   # neige au sol (μ1 appliqué par le code)
 w_k_kNm2          = 0.0
 
 longueur_appui_mm = 40.0

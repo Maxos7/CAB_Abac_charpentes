@@ -179,7 +179,7 @@ class FlexionDevComprimeeForte(VerificationELU):
 
     σ_c,0,d / (k_c,y × f_c,0,d) + σ_m,y,d / f_m,d + k_m × σ_m,z,d / f_m,d ≤ 1.0
 
-    Active uniquement si N_d < 0 ET double flexion active (M_y et M_z non None).
+    Active si N_d < 0. En flexion simple (chevron), σ_m,z = 0 et σ_m,y = M_d / W_y.
     La réduction latérale k_crit est absente ici car l'instabilité est traitée
     via k_c,y (EC5 §6.3.2(3)).
     """
@@ -193,12 +193,12 @@ class FlexionDevComprimeeForte(VerificationELU):
         return "EC5 §6.3.2 Eq.(6.23)"
 
     def calculer(self, espace) -> ResultatVerification:
-        """Active si N_d < 0 ET M_y et M_z sont non None."""
+        """Active si N_d < 0 (M_z = 0 en flexion simple)."""
         n_L, n_C, n_M = espace.M_d_kNm.shape
         zeros = np.zeros((n_L, n_C, n_M))
         false_mask = np.zeros((n_L, n_C, n_M), dtype=bool)
 
-        if espace.N_d_kN is None or espace.M_y_kNm is None or espace.M_z_kNm is None:
+        if espace.N_d_kN is None:
             return ResultatVerification(self.id_verification, zeros, false_mask)
 
         from ..ec5.elu_flexion import _k_m
@@ -217,8 +217,11 @@ class FlexionDevComprimeeForte(VerificationELU):
         active: np.ndarray = N_d < 0
 
         sigma_c0: np.ndarray = np.where(active, np.abs(N_d) / A_11M * 10.0, 0.0)
-        sigma_m_y: np.ndarray = espace.M_y_kNm / W_y * 1e3
-        sigma_m_z: np.ndarray = espace.M_z_kNm / W_z * 1e3
+        M_y: np.ndarray = espace.M_y_kNm if espace.M_y_kNm is not None else espace.M_d_kNm
+        sigma_m_y: np.ndarray = M_y / W_y * 1e3
+        sigma_m_z: np.ndarray = (
+            espace.M_z_kNm / W_z * 1e3 if espace.M_z_kNm is not None else np.zeros_like(sigma_m_y)
+        )
 
         taux: np.ndarray = np.where(
             active,
@@ -237,7 +240,7 @@ class FlexionDevComprimeeFaible(VerificationELU):
 
     σ_c,0,d / (k_c,z × f_c,0,d) + k_m × σ_m,y,d / f_m,d + σ_m,z,d / f_m,d ≤ 1.0
 
-    Active uniquement si N_d < 0 ET double flexion active (M_y et M_z non None).
+    Active si N_d < 0. En flexion simple (chevron), σ_m,z = 0 et σ_m,y = M_d / W_y.
     """
 
     @property
@@ -249,12 +252,12 @@ class FlexionDevComprimeeFaible(VerificationELU):
         return "EC5 §6.3.2 Eq.(6.24)"
 
     def calculer(self, espace) -> ResultatVerification:
-        """Active si N_d < 0 ET M_y et M_z sont non None."""
+        """Active si N_d < 0 (M_z = 0 en flexion simple)."""
         n_L, n_C, n_M = espace.M_d_kNm.shape
         zeros = np.zeros((n_L, n_C, n_M))
         false_mask = np.zeros((n_L, n_C, n_M), dtype=bool)
 
-        if espace.N_d_kN is None or espace.M_y_kNm is None or espace.M_z_kNm is None:
+        if espace.N_d_kN is None:
             return ResultatVerification(self.id_verification, zeros, false_mask)
 
         from ..ec5.elu_flexion import _k_m
@@ -273,8 +276,11 @@ class FlexionDevComprimeeFaible(VerificationELU):
         active: np.ndarray = N_d < 0
 
         sigma_c0: np.ndarray = np.where(active, np.abs(N_d) / A_11M * 10.0, 0.0)
-        sigma_m_y: np.ndarray = espace.M_y_kNm / W_y * 1e3
-        sigma_m_z: np.ndarray = espace.M_z_kNm / W_z * 1e3
+        M_y: np.ndarray = espace.M_y_kNm if espace.M_y_kNm is not None else espace.M_d_kNm
+        sigma_m_y: np.ndarray = M_y / W_y * 1e3
+        sigma_m_z: np.ndarray = (
+            espace.M_z_kNm / W_z * 1e3 if espace.M_z_kNm is not None else np.zeros_like(sigma_m_y)
+        )
 
         taux: np.ndarray = np.where(
             active,

@@ -287,7 +287,11 @@ $$q_G = g_k \cdot e + g_{pp} \quad [\text{kN/m}]$$
 
 $$q_Q = q_k \cdot e \quad [\text{kN/m}]$$
 
-$$q_S = \mu_1(\alpha) \cdot s_k \cdot e \quad \text{avec } \mu_1 = 0{,}8 \text{ si } \alpha \le 30°$$
+$$q_S = \mu_1(\alpha) \cdot s_k \cdot e \cdot \cos\alpha \quad \text{avec } \mu_1 = 0{,}8 \text{ si } \alpha \le 30°$$
+
+($s_k$ est sur projection horizontale, $e$ est mesuré sur le rampant. $q_S$ est une charge verticale par mètre de panne, décomposée ensuite en $q_y = q\cos\alpha$ et $q_z = q\sin\alpha$.)
+
+**Poids propre** : $g_{pp} = \rho_{mean} \cdot g \cdot A$ avec $\rho_{mean} = 1{,}2\,\rho_k$ (massif) ou $1{,}1\,\rho_k$ (lamellé-collé), réglable par `poids_propre_masse_volumique`.
 
 $$q_W = |w_k \cdot c_{pe} \cdot e| \quad [\text{kN/m}]$$
 
@@ -301,7 +305,9 @@ $$q_{Q,\perp} = q_k \cdot e \cdot \cos^2\alpha$$
 
 $$q_{S,\perp} = \mu_1(\alpha) \cdot s_k \cdot e \cdot \cos^2\alpha$$
 
-$$q_{W,\perp} = w_k \cdot e \cdot \cos\alpha$$
+$$q_{W,\perp} = w_k \cdot c_{pe} \cdot e \quad (\text{vent} \perp \text{rampant, sans } \cos\alpha)$$
+
+$$N_d = -q_{vert}\,\sin\alpha\,L \quad (\text{compression ; l'appui bas reprend tout l'axial})$$
 
 $$L_{projetée} = L_{rampant} \cdot \cos\alpha$$
 

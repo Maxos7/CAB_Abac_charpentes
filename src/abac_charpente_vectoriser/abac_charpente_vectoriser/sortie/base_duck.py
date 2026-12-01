@@ -1,0 +1,219 @@
+"""
+sortie.base_duck
+================
+Base DuckDB de l'abaque : tout le détail du calcul dans un seul fichier ``.duckdb``.
+
+Remplace le gros ``abaque_complet_global.csv`` (plusieurs dizaines de Go) : le calcul est écrit par
+blocs, jamais accumulé en mémoire, et les CSV de sortie sont des requêtes SQL sur la base.
+
+Tables (une ligne par…)
+-----------------------
+``configs``      combinaison de paramètres : tous les paramètres de config, une seule fois
+``sections``     section distincte (classe, b, h) — c'est l'unité de calcul
+``articles``     article du stock : id_produit, libellé, essence, classe estimée, longueur max
+``perimetres``   (config de base, article) : articles retenus par les filtres d'une ``[[config_calcul]]``
+``resultats``    (combinaison, section, longueur) : taux, combinaisons déterminantes, valeurs
+
+Vue ``abaque``
+--------------
+Reconstitue l'ancien tableau « une ligne par article × longueur » (mêmes noms de colonnes), avec :
+``longueur_max_article_m``, le marquage ``longueur_dépassée`` et ``indice_de_classement``.
+Les vues de sortie (``configs_sortie_vect.toml``) interrogent cette vue.
+
+Exemple (lecture seule, après un calcul) :
+
+    import duckdb
+    con = duckdb.connect("resultats/abaque.duckdb", read_only=True)
+    con.sql("SELECT verifie_raison, count(*) FROM abaque GROUP BY 1 ORDER BY 2 DESC").show()
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from .abaque_complet import COLS_CONFIG, COLS_MATERIAU
+
+
+def _q(nom: str) -> str:
+    """Identifiant SQL entre guillemets."""
+    return '"' + nom.replace('"', '""') + '"'
+
+
+def _lit(valeur: str) -> str:
+    """Littéral texte SQL."""
+    return "'" + str(valeur).replace("'", "''") + "'"
+
+
+class BaseAbaque:
+    """Écrit les résultats par blocs dans un fichier DuckDB recréé à chaque exécution."""
+
+    def __init__(self, chemin: Path, taille_bloc: int = 50) -> None:
+        self.chemin = Path(chemin)
+        self.chemin.parent.mkdir(parents=True, exist_ok=True)
+        for f in (self.chemin, self.chemin.with_name(self.chemin.name + ".wal")):
+            f.unlink(missing_ok=True)  # un .duckdb ne rétrécit pas : on repart d'un fichier neuf
+        self.con = duckdb.connect(str(self.chemin))
+        self._taille_bloc = taille_bloc
+        self._configs: list[dict] = []
+        self._resultats: list[pd.DataFrame] = []
+        self._tables: set[str] = set()
+
+    # ── écriture ────────────────────────────────────────────────────────────────────────────────
+    def _inserer(self, table: str, df: pd.DataFrame) -> None:
+        if df.empty:
+            return
+        self.con.register("_bloc", df)
+        try:
+            if table in self._tables:
+                self.con.execute(f"INSERT INTO {table} BY NAME SELECT * FROM _bloc")
+            else:
+                self.con.execute(f"CREATE TABLE {table} AS SELECT * FROM _bloc")
+                self._tables.add(table)
+        finally:
+            self.con.unregister("_bloc")
+
+    def ajouter_combinaison(
+        self, df_combo: pd.DataFrame, ids_section: np.ndarray, id_config_base: str
+    ) -> None:
+        """Enregistre une combinaison : ses paramètres (``configs``) et ses résultats (``resultats``)."""
+        ligne = df_combo.iloc[0]
+        self._configs.append({**{c: ligne[c] for c in COLS_CONFIG}, "id_config_base": id_config_base})
+
+        res = df_combo.drop(columns=[c for c in (*COLS_CONFIG, *COLS_MATERIAU) if c in df_combo.columns])
+        res = res.drop(columns="_idx_mat")
+        res.insert(0, "id_section", np.asarray(ids_section)[df_combo["_idx_mat"].to_numpy()])
+        res.insert(0, "id_config_calcul", ligne["id_config_calcul"])
+        self._resultats.append(res)
+        if len(self._resultats) >= self._taille_bloc:
+            self.vider()
+
+    def vider(self) -> None:
+        """Écrit les blocs en attente."""
+        if self._resultats:
+            self._inserer("resultats", pd.concat(self._resultats, ignore_index=True))
+            self._resultats = []
+        if self._configs:
+            self._inserer("configs", pd.DataFrame(self._configs))
+            self._configs = []
+
+    def ecrire_referentiels(
+        self,
+        sections: list,
+        articles: pd.DataFrame,
+        perimetres: dict[str, list[int]],
+    ) -> None:
+        """Tables ``sections`` (par id_section), ``articles`` et ``perimetres``."""
+        self.vider()
+        self._inserer(
+            "sections",
+            pd.DataFrame(
+                {
+                    "id_section": range(len(sections)),
+                    "id_config_materiau": [s.id_config_materiau for s in sections],
+                    "classe_resistance": [s.classe_resistance for s in sections],
+                    "b_mm": [np.nan if s.b_mm is None else s.b_mm for s in sections],
+                    "h_mm": [np.nan if s.h_mm is None else s.h_mm for s in sections],
+                }
+            ),
+        )
+        self._inserer("articles", articles)
+        self._inserer(
+            "perimetres",
+            pd.DataFrame(
+                [(cfg, i) for cfg, ids in perimetres.items() for i in ids],
+                columns=["id_config_base", "id_article"],
+            ),
+        )
+
+    def fermer(self) -> None:
+        self.vider()
+        self.con.close()
+
+
+# ── vue « abaque » ──────────────────────────────────────────────────────────────────────────────
+def _colonnes(con: duckdb.DuckDBPyConnection, table: str) -> list[str]:
+    return [r[0] for r in con.execute(f"DESCRIBE {table}").fetchall()]
+
+
+def creer_vue_abaque(con: duckdb.DuckDBPyConnection, config_indice: dict | None = None) -> list[str]:
+    """(Re)crée la vue ``abaque`` ; ``config_indice`` = bloc ``[indice_de_classement]`` du TOML de sortie.
+
+    ``indice_de_classement`` (composite [0 ; 1], faible = article le plus adapté) combine, normalisés
+    min-max sur toutes les lignes de la vue puis pondérés : la finesse de section (b × h), la proximité
+    entre portée et longueur commerciale, le rang de la classe de résistance. Absent si ``actif = false``
+    ou si la config est ``None``.
+
+    Retourne la liste des colonnes de la vue.
+    """
+    cfg_cols = [c for c in _colonnes(con, "configs") if c not in ("id_config_base", *COLS_CONFIG)]
+    res_cols = [c for c in _colonnes(con, "resultats") if c not in ("id_config_calcul", "id_section")]
+    taux_cols = [c for c in res_cols if c not in ("longueur_m", "taux_global", "verifie", "verifie_raison")]
+
+    dep = "(a.longueur_max_article_m IS NOT NULL AND r.longueur_m > a.longueur_max_article_m)"
+    sel = [f"c.{_q(c)}" for c in COLS_CONFIG] + [f"c.{_q(c)}" for c in cfg_cols]
+    sel += [
+        "a.id_produit", "a.libelle", "a.essence", "s.id_config_materiau", "s.classe_resistance",
+        "a.classe_estimee", "s.b_mm", "s.h_mm", "r.longueur_m",
+    ]
+    sel += [f"r.{_q(c)}" for c in taux_cols] + ["r.taux_global"]
+    sel += [
+        f"(r.verifie AND NOT {dep}) AS verifie",
+        f"CASE WHEN {dep} THEN 'longueur_dépassée' ELSE r.verifie_raison END AS verifie_raison",
+        "a.longueur_max_article_m",
+    ]
+    jointures = (
+        "FROM resultats r "
+        "JOIN configs c ON c.id_config_calcul = r.id_config_calcul "
+        "JOIN perimetres p ON p.id_config_base = c.id_config_base "
+        "JOIN articles a ON a.id_article = p.id_article AND a.id_section = r.id_section "
+        "JOIN sections s ON s.id_section = r.id_section"
+    )
+
+    indice = _expression_indice(con, config_indice, jointures)
+    if indice:
+        sel.append(f"{indice} AS indice_de_classement")
+    con.execute(f"CREATE OR REPLACE VIEW abaque AS SELECT {', '.join(sel)} {jointures}")
+    return _colonnes(con, "abaque")
+
+
+def _expression_indice(con, config: dict | None, jointures: str) -> str:
+    """Expression SQL de l'indice de classement ('' si désactivé)."""
+    if not config or not config.get("actif", True):
+        return ""
+    p_sec = float(config.get("poids_section", 1.0))
+    p_lon = float(config.get("poids_longueur", 1.0))
+    p_cla = float(config.get("poids_classe", 1.0))
+    ordre: list[str] = list(config.get("ordre_classes_resistance", []))
+
+    rang = "0"
+    if ordre:
+        quand = " ".join(f"WHEN {_lit(c)} THEN {i}" for i, c in enumerate(ordre))
+        rang = f"(CASE s.classe_resistance {quand} ELSE {len(ordre)} END)"
+    d0 = "GREATEST(a.longueur_max_article_m - r.longueur_m, 0)"
+    b = con.execute(
+        f"SELECT min(s.b_mm * s.h_mm), max(s.b_mm * s.h_mm), min({d0}), max({d0}), "
+        f"min({rang}), max({rang}) {jointures}"
+    ).fetchone()
+    if b is None or b[0] is None:
+        return ""
+    aire_mn, aire_mx, d_mn, d_mx, r_mn, r_mx = b
+
+    def norm(expr: str, mn: float, mx: float) -> str:
+        return f"(CASE WHEN {mx} > {mn} THEN ({expr} - {mn}) / ({mx} - {mn}) ELSE 0 END)"
+
+    parts: list[tuple[str, float]] = []
+    if p_sec > 0:
+        parts.append((norm("(s.b_mm * s.h_mm)", float(aire_mn), float(aire_mx)), p_sec))
+    if p_lon > 0 and d_mx is not None:  # au moins une longueur commerciale connue
+        delta = f"COALESCE({d0}, {float(d_mx)})"  # longueur inconnue → pire valeur observée
+        parts.append((norm(delta, float(d_mn), float(d_mx)), p_lon))
+    if p_cla > 0 and ordre:
+        parts.append((norm(rang, float(r_mn), float(r_mx)), p_cla))
+    if not parts:
+        return "0.0"
+    total = sum(w for _, w in parts)
+    return "ROUND(" + " + ".join(f"{w / total!r} * {e}" for e, w in parts) + ", 4)"

@@ -57,6 +57,10 @@ class Arbre:
             code = self._noeuds.get(code, ("", ""))[0]
         return chaine
 
+    def libelles(self, code: str) -> list[str]:
+        """Libellés de la catégorie puis de ses ancêtres (du plus précis au plus général)."""
+        return [self._noeuds[c][1] for c in self.ancetres(code) if c in self._noeuds]
+
     def chemin(self, code: str) -> str:
         """« Bois > Charpente et panneaux de structure > … » ; chaîne vide si code inconnu."""
         return " > ".join(

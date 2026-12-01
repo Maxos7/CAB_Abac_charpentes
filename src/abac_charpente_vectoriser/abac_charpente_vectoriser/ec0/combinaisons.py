@@ -3,28 +3,20 @@ ec0.combinaisons
 ================
 Génération des combinaisons EC0 (EN 1990) adaptées au pipeline vectorisé EC5.
 
-Les coefficients ψ sont lus depuis ``donnees/psi_coefficients.csv``
-(aucune valeur normative hardcodée).
+Les coefficients ψ et les durées de charge (EC5 Table 3.1) sont lus depuis
+``donnees/psi_coefficients.csv`` (aucune valeur normative hardcodée).
 
-Combinaisons générées pour chaque config :
-  ELU :
-    - STR G+Q (Q principale)
-    - STR G+S (S principale) — si s_k > 0
-    - STR G+W (W principale) — si w_k > 0
-  ELS :
-    - CAR  (Q principale)
-    - CAR  (S principale) — si s_k > 0
-    - FREQ (Q principale)
-    - QPERM (Q quasi-permanente)
+Combinaisons générées (une charge variable est active si sa valeur caractéristique > 0) :
+  ELU : G seul ; G + variable principale (Q, S ou W) + ψ₀ × autres variables
+  ELS : CAR (G + principale + ψ₀ × autres), FREQ (ψ₁ Q + ψ₂ × autres), QPERM (ψ₂ partout)
 
-La charge variable principale porte gamma_Q1 = 1.5 (ELU) ou 1.0 (ELS_CAR).
-Les charges variables d'accompagnement sont pondérées par psi_0 (ELU) ou psi_1/psi_2 (ELS).
+Chaque combinaison porte ``gamma_Q_accomp`` (1,5 ELU / 1,0 ELS) et ``psi_accomp``
+(ψ de chaque charge d'accompagnement) : la charge d'accompagnement est
+``gamma_Q_accomp × Σ psi_accomp[k] × charge_k``.
 
-Durées de charge associées (EC5 Table 3.1) :
-    G  → permanent
-    Q (cat. H, A–E) → moyen_terme (AN France)
-    S  → court_terme
-    W  → instantane
+Durée de charge d'une combinaison = la plus courte des charges qu'elle contient
+(EC5 §3.1.3(2)). Les réglages ``altitude_m`` (neige > 1000 m) et ``duree_charge_q``
+(forçage de la durée de Q) sont exposés dans le TOML.
 """
 
 from __future__ import annotations
@@ -36,212 +28,146 @@ import pandas as pd
 from ..modeles.combinaison import CombinaisonEC0Vect
 from ..modeles.config_calcul import ConfigCalculVect
 
-_DUREE_CHARGE: dict[str, str] = {
-    "Q": "moyen_terme",
-    "S": "court_terme",
-    "W": "instantane",
-}
+_ORDRE_DUREES: list[str] = [
+    "permanent", "long_terme", "moyen_terme", "court_terme", "instantane",
+]
+_CHARGES: tuple[str, ...] = ("Q", "S", "W")
 
 
-def _charger_psi(
-    categorie_q: str, categorie_s: str = "neige"
-) -> dict[str, dict[str, float]]:
-    """Charge les coefficients ψ depuis donnees/psi_coefficients.csv.
+def _charger_psi(config: ConfigCalculVect) -> dict[str, dict]:
+    """Charge ψ₀/ψ₁/ψ₂ et la durée de charge de Q, S, W depuis psi_coefficients.csv.
 
-    Parameters
-    ----------
-    categorie_q:
-        Catégorie de charge variable d'exploitation (ex: "H", "A", "B").
-    categorie_s:
-        Catégorie pour la neige (ex: "neige", "neige_altitude").
-
-    Returns
-    -------
-    dict[str, dict[str, float]]
-        Dictionnaire ``{type_charge: {"psi_0": ..., "psi_1": ..., "psi_2": ...}}``.
+    La neige est lue sur la ligne ``neige`` (altitude ≤ 1000 m) ou
+    ``neige_altitude`` (> 1000 m). ``config.duree_charge_q`` force la durée de Q.
     """
     chemin: str = str(
         files("abac_charpente_vectoriser.donnees").joinpath("psi_coefficients.csv")
     )
-    df: pd.DataFrame = pd.read_csv(chemin, sep=";", comment="#")
-    df = df.set_index("categorie")
-
-    def _psi(cat: str) -> dict[str, float]:
-        row: pd.Series = df.loc[cat]
-        return {
+    df: pd.DataFrame = pd.read_csv(chemin, sep=";", comment="#").set_index("categorie")
+    cat_s: str = "neige_altitude" if _scalaire(config.altitude_m) > 1000.0 else "neige"
+    lignes: dict[str, str] = {"Q": config.categorie_q, "S": cat_s, "W": "vent"}
+    psi: dict[str, dict] = {}
+    for charge, cat in lignes.items():
+        if cat not in df.index:
+            raise ValueError(f"Catégorie '{cat}' absente de psi_coefficients.csv")
+        row = df.loc[cat]
+        psi[charge] = {
             "psi_0": float(row["psi_0"]),
             "psi_1": float(row["psi_1"]),
             "psi_2": float(row["psi_2"]),
+            "duree": str(row["duree_charge"]),
         }
+    if config.duree_charge_q is not None:
+        psi["Q"]["duree"] = config.duree_charge_q
+    return psi
 
-    return {
-        "Q": _psi(categorie_q),
-        "S": _psi(categorie_s),
-        "W": _psi("vent"),
-    }
+
+def _duree_combinaison(
+    psi: dict[str, dict],
+    actives: dict[str, bool],
+    principale: str | None,
+    poids_accomp: dict[str, float],
+) -> str:
+    """Durée la plus courte parmi G (permanent) et les variables réellement présentes."""
+    presentes: list[str] = ["permanent"]
+    if principale is not None and actives[principale]:
+        presentes.append(psi[principale]["duree"])
+    presentes += [
+        psi[k]["duree"] for k, w in poids_accomp.items() if w > 0 and actives[k]
+    ]
+    return max(presentes, key=_ORDRE_DUREES.index)
+
+
+def _combinaison(
+    id_: str,
+    etat: str,
+    type_: str,
+    gamma_G: float,
+    gamma_Q1: float,
+    gamma_Q_accomp: float,
+    principale: str,
+    poids_accomp: dict[str, float],
+    psi: dict[str, dict],
+    actives: dict[str, bool],
+    sens_vent: int = 1,
+) -> CombinaisonEC0Vect:
+    poids: dict[str, float] = {k: w for k, w in poids_accomp.items() if actives[k]}
+    return CombinaisonEC0Vect(
+        id_combinaison=id_,
+        type_etat_limite=etat,
+        type_combinaison=type_,
+        gamma_G=gamma_G,
+        gamma_G2=gamma_G,
+        gamma_Q1=gamma_Q1,
+        gamma_Q_accomp=gamma_Q_accomp,
+        type_charge_principale=principale,
+        duree_charge=_duree_combinaison(
+            psi, actives, principale if gamma_Q1 > 0 else None, poids
+        ),
+        psi_accomp=poids,
+        sens_vent=sens_vent,
+    )
 
 
 def generer_combinaisons(config: ConfigCalculVect) -> list[CombinaisonEC0Vect]:
-    """Génère toutes les combinaisons EC0 pertinentes pour une configuration de calcul.
-
-    Produit les combinaisons ELU_STR et ELS (CAR, FREQ, QPERM) selon les charges
-    actives dans ``config``. Une charge est active si sa valeur caractéristique > 0.
+    """Génère les combinaisons EC0 ELU (STR) et ELS (CAR, FREQ, QPERM) d'une config.
 
     Parameters
     ----------
     config:
-        Configuration de calcul. Les valeurs multi-valuées ne sont pas développées ici —
-        la fonction prend les scalaires issus du produit cartésien (appelée par le moteur).
+        Configuration de calcul à valeurs scalaires (après produit cartésien).
 
     Returns
     -------
     list[CombinaisonEC0Vect]
-        Liste des combinaisons EC0, ordonnée ELU puis ELS.
+        Combinaisons ordonnées ELU puis ELS.
     """
-    psi: dict[str, dict[str, float]] = _charger_psi(config.categorie_q)
+    psi: dict[str, dict] = _charger_psi(config)
+    actives: dict[str, bool] = {
+        "Q": _scalaire(config.q_k_kNm2) > 0,
+        "S": _scalaire(config.s_k_kNm2) > 0,
+        "W": _scalaire(config.w_k_kNm2) > 0,
+    }
+    principales: list[str] = [k for k in _CHARGES if actives[k]]
 
-    q_actif: bool = _scalaire(config.q_k_kNm2) > 0
-    s_actif: bool = _scalaire(config.s_k_kNm2) > 0
-    w_actif: bool = _scalaire(config.w_k_kNm2) > 0
+    def autres(princ: str, cle: str) -> dict[str, float]:
+        return {k: psi[k][cle] for k in _CHARGES if k != princ}
 
-    combinaisons: list[CombinaisonEC0Vect] = []
-
-    # ── ELU STR ──────────────────────────────────────────────────────────────────
-    charges_principales_elu: list[str] = []
-    if q_actif:
-        charges_principales_elu.append("Q")
-    if s_actif:
-        charges_principales_elu.append("S")
-    if w_actif:
-        charges_principales_elu.append("W")
-
-    # Combinaison permanente seule — toujours générée (EC5 : k_mod=0.60 pour charges permanentes,
-    # ce qui peut rendre cette combinaison déterminante même avec une charge plus faible).
-    combinaisons.append(
-        CombinaisonEC0Vect(
-            id_combinaison="ELU_STR_G",
-            type_etat_limite="ELU",
-            type_combinaison="STR",
-            gamma_G=1.35,
-            gamma_G2=1.35,
-            gamma_Q1=0.0,
-            gamma_Q_accomp=0.0,
-            type_charge_principale="Q",
-            duree_charge="permanent",
-        )
-    )
-
-    for ch_princ in charges_principales_elu:
-        psi_0_accomp: float = max(
-            (
-                psi[ch]["psi_0"]
-                for ch in ("Q", "S", "W")
-                if ch != ch_princ and _charge_active(ch, config)
-            ),
-            default=0.0,
-        )
-        combinaisons.append(
-            CombinaisonEC0Vect(
-                id_combinaison=f"ELU_STR_G+{ch_princ}",
-                type_etat_limite="ELU",
-                type_combinaison="STR",
-                gamma_G=1.35,
-                gamma_G2=1.35,
-                gamma_Q1=1.50,
-                gamma_Q_accomp=1.50 * psi_0_accomp,
-                type_charge_principale=ch_princ,
-                duree_charge=_DUREE_CHARGE[ch_princ],
-            )
-        )
-
-    if not charges_principales_elu:
-        combinaisons.append(
-            CombinaisonEC0Vect(
-                id_combinaison="ELU_STR_G",
-                type_etat_limite="ELU",
-                type_combinaison="STR",
-                gamma_G=1.35,
-                gamma_G2=1.35,
-                gamma_Q1=0.0,
-                gamma_Q_accomp=0.0,
-                type_charge_principale="Q",
-                duree_charge="permanent",
-            )
-        )
-
-    # ── ELS CAR ──────────────────────────────────────────────────────────────────
-    for ch_princ in charges_principales_elu or ["Q"]:
-        psi_1_accomp: float = max(
-            (
-                psi[ch]["psi_1"]
-                for ch in ("Q", "S", "W")
-                if ch != ch_princ and _charge_active(ch, config)
-            ),
-            default=0.0,
-        )
-        combinaisons.append(
-            CombinaisonEC0Vect(
-                id_combinaison=f"ELS_CAR_G+{ch_princ}",
-                type_etat_limite="ELS",
-                type_combinaison="CAR",
-                gamma_G=1.0,
-                gamma_G2=1.0,
-                gamma_Q1=1.0,
-                gamma_Q_accomp=psi_1_accomp,
-                type_charge_principale=ch_princ,
-                duree_charge=_DUREE_CHARGE[ch_princ],
-            )
-        )
-
-    # ── ELS FREQ ─────────────────────────────────────────────────────────────────
-    if q_actif:
-        psi_1_q: float = psi["Q"]["psi_1"]
-        psi_2_s: float = psi["S"]["psi_2"] if s_actif else 0.0
-        psi_2_w: float = psi["W"]["psi_2"] if w_actif else 0.0
-        combinaisons.append(
-            CombinaisonEC0Vect(
-                id_combinaison="ELS_FREQ_G+Q",
-                type_etat_limite="ELS",
-                type_combinaison="FREQ",
-                gamma_G=1.0,
-                gamma_G2=1.0,
-                gamma_Q1=psi_1_q,
-                gamma_Q_accomp=max(psi_2_s, psi_2_w),
-                type_charge_principale="Q",
-                duree_charge=_DUREE_CHARGE["Q"],
-            )
-        )
-
-    # ── ELS QPERM ────────────────────────────────────────────────────────────────
-    psi_2_q: float = psi["Q"]["psi_2"] if q_actif else 0.0
-    psi_2_s_qp: float = psi["S"]["psi_2"] if s_actif else 0.0
-    combinaisons.append(
-        CombinaisonEC0Vect(
-            id_combinaison="ELS_QPERM",
-            type_etat_limite="ELS",
-            type_combinaison="QPERM",
-            gamma_G=1.0,
-            gamma_G2=1.0,
-            gamma_Q1=psi_2_q,
-            gamma_Q_accomp=psi_2_s_qp,
-            type_charge_principale="Q",
-            duree_charge="permanent",
-        )
-    )
-
-    return combinaisons
+    # Combinaison permanente seule : toujours générée (k_mod permanent = 0,60).
+    combos: list[CombinaisonEC0Vect] = [
+        _combinaison("ELU_STR_G", "ELU", "STR", 1.35, 0.0, 0.0, "Q", {}, psi, actives)
+    ]
+    for p in principales:
+        combos.append(_combinaison(
+            f"ELU_STR_G+{p}", "ELU", "STR", 1.35, 1.5, 1.5, p, autres(p, "psi_0"),
+            psi, actives,
+        ))
+    # Vent en soulèvement : G favorable (γ = 1,0), aucune autre variable
+    if actives["W"]:
+        combos.append(_combinaison(
+            "ELU_STR_Gfav+W", "ELU", "STR", 1.0, 1.5, 1.5, "W", {}, psi, actives,
+            sens_vent=-1,
+        ))
+    # ELS caractéristique : accompagnement en ψ₀ (EN 1990 éq. 6.14)
+    for p in principales or ["Q"]:
+        combos.append(_combinaison(
+            f"ELS_CAR_G+{p}", "ELS", "CAR", 1.0, 1.0, 1.0, p, autres(p, "psi_0"),
+            psi, actives,
+        ))
+    # ELS fréquent : ψ₁ sur Q, ψ₂ sur les autres
+    if actives["Q"]:
+        combos.append(_combinaison(
+            "ELS_FREQ_G+Q", "ELS", "FREQ", 1.0, psi["Q"]["psi_1"], 1.0, "Q",
+            autres("Q", "psi_2"), psi, actives,
+        ))
+    # ELS quasi-permanent : ψ₂ partout (sert au fluage k_def)
+    combos.append(_combinaison(
+        "ELS_QPERM", "ELS", "QPERM", 1.0, psi["Q"]["psi_2"] if actives["Q"] else 0.0,
+        1.0, "Q", autres("Q", "psi_2"), psi, actives,
+    ))
+    return combos
 
 
 def _scalaire(v: float | list[float]) -> float:
     """Retourne la valeur scalaire ou le premier élément d'une liste."""
     return v[0] if isinstance(v, list) else v
-
-
-def _charge_active(type_charge: str, config: ConfigCalculVect) -> bool:
-    """Vérifie si une charge variable est active dans la configuration."""
-    mapping: dict[str, float | list[float]] = {
-        "Q": config.q_k_kNm2,
-        "S": config.s_k_kNm2,
-        "W": config.w_k_kNm2,
-    }
-    return _scalaire(mapping[type_charge]) > 0

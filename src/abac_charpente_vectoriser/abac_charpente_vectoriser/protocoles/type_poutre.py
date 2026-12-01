@@ -139,39 +139,42 @@ class TypePoutreVect(ABC):
         """
         return None
 
+    @property
+    def inclinaison_axe_y_rad(self) -> float:
+        """Angle de l'axe fort y avec la verticale (0 par défaut ; α si section ⊥ au rampant)."""
+        return 0.0
+
+    @property
+    def fil_selon_rampant(self) -> bool:
+        """True si le fil du bois suit le rampant (chevron) : la réaction d'appui verticale fait
+        alors l'angle α avec le fil (compression oblique, EC5 §6.2.2). Faux pour une panne (fil
+        horizontal : la réaction est perpendiculaire au fil)."""
+        return False
+
+    def decomposer_vent(self, w_n_kNm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Décompose le vent (charge ⊥ au rampant, signée) selon les axes de la section.
+
+        Par défaut la section est ⊥ au rampant : tout sur l'axe fort y, rien sur z.
+        """
+        return w_n_kNm, np.zeros_like(w_n_kNm)
+
     def effort_normal_kN(
         self,
+        q_vert_kNm: np.ndarray,
         longueurs_m: np.ndarray,
-        n_C: int,
-        n_M: int,
     ) -> np.ndarray | None:
-        """Retourne l'effort normal de calcul N_d en kN, ou None.
+        """Effort normal de calcul N_d en kN (< 0 compression, > 0 traction), ou None.
 
-        Par défaut : None (pas d'effort normal — cas des poutres simples).
-        Surcharger dans les sous-classes modélisant des barres de treillis
-        (Arbaletrier, Entrait) ou des pièces soumises à un effort axial.
-
-        Parameters
-        ----------
-        longueurs_m:
-            Vecteur de portées ``(n_L,)``.
-        n_C:
-            Nombre de combinaisons EC0.
-        n_M:
-            Nombre de matériaux.
-
-        Returns
-        -------
-        np.ndarray | None
-            Tableau ``(n_L, n_C, n_M)`` ou ``None``.
+        Par défaut None (poutre sans effort axial). ``q_vert_kNm`` est la charge verticale
+        pondérée ``(n_L, n_C, n_M)``, hors vent (le vent est ⊥ au rampant : pas d'axial).
         """
         return None
 
     def poids_propre_kNm(self, materiaux: list[ConfigMatériauVect]) -> np.ndarray:
         """Calcule la charge linéique de poids propre caractéristique en kN/m.
 
-        Formule : ``g_pp = ρ_k × g × A × entraxe / 1e6``
-        où ρ_k est en kg/m³, A en cm², g = 9.81 m/s², résultat en kN/m.
+        Formule : ``g_pp = ρ × g × A``
+        où ρ (kg/m³) = ρ_mean (défaut) ou ρ_k selon ``poids_propre_masse_volumique``, A en m², g = 9.81 m/s², résultat en kN/m.
 
         Adapté pour chaque matériau (axe n_M). Pour les pièces inclinées,
         la charge est exprimée par mètre de portée mesurée (rampant).
@@ -186,11 +189,14 @@ class TypePoutreVect(ABC):
         np.ndarray
             Vecteur ``(n_M,)`` de charges de poids propre en kN/m.
         """
-        rho_k: np.ndarray = np.array([m.rho_k_kgm3 for m in materiaux], dtype=float)
-        A_m2: np.ndarray = np.array(
-            [m.A_cm2 * 1e-4 for m in materiaux], dtype=float
-        )  # cm² → m²
-        return rho_k * 9.81e-3 * A_m2  # kN/m
+        rho: np.ndarray = np.array([m.rho_k_kgm3 for m in materiaux], dtype=float)
+        if self._config.poids_propre_masse_volumique == "moyenne":
+            # EN 338 / EN 14080 : le poids propre se calcule avec ρ_mean = rapport × ρ_k
+            from ..ec5.proprietes import rapport_rho_moyen_sur_k
+
+            rho = rho * rapport_rho_moyen_sur_k(materiaux)
+        A_m2: np.ndarray = np.array([m.A_cm2 * 1e-4 for m in materiaux], dtype=float)
+        return rho * 9.81e-3 * A_m2  # kN/m
 
 
 class TypePoutreInclineeVect(TypePoutreVect):
@@ -202,6 +208,10 @@ class TypePoutreInclineeVect(TypePoutreVect):
     - ``PanneDeverseeVect`` — section ⊥ au rampant, double flexion optionnelle
     - ``PanneAplombVect``  — section verticale, double flexion intrinsèque
     """
+
+    @property
+    def inclinaison_axe_y_rad(self) -> float:
+        return self._pente_rad
 
     def __init__(self, config: ConfigCalculVect) -> None:
         super().__init__(config)

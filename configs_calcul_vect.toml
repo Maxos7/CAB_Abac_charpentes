@@ -34,6 +34,14 @@ second_oeuvre              = true
 entraxe_antideversement_mm = 0.0
 longueur_appui_mm          = 50.0
 
+# Réglages de simulation (valeurs par défaut affichées ; voir modeles_config.md)
+# c_pe_pression                  = 0.8            # vent ⊥ rampant (défaut : ec1_cpe_vent.csv)
+# c_pe_depression                 = 0.6            # soulèvement, combinaison G favorable
+altitude_m                        = 200.0          # > 1000 m : neige en moyen terme, psi « altitude »
+# duree_charge_q                  = "moyen_terme"  # force la durée de Q (défaut : selon categorie_q)
+poids_propre_masse_volumique      = "moyenne"      # "moyenne" (EN 338) | "caracteristique"
+deversement_charge_rive_comprimee = true           # l_ef = 0,9 l + 2 h (EC5 Tab. 6.1)
+
 # limite_fleche_inst = 300.0
 # limite_fleche_fin  = 200.0
 # limite_fleche_2    = 500.0
@@ -61,6 +69,14 @@ q_k_kNm2          = 1.5
 
 second_oeuvre              = true
 longueur_appui_mm          = 50.0
+
+# Réglages de simulation (valeurs par défaut affichées ; voir modeles_config.md)
+# c_pe_pression                  = 0.8            # vent ⊥ rampant (défaut : ec1_cpe_vent.csv)
+# c_pe_depression                 = 0.6            # soulèvement, combinaison G favorable
+altitude_m                        = 200.0          # > 1000 m : neige en moyen terme, psi « altitude »
+# duree_charge_q                  = "moyen_terme"  # force la durée de Q (défaut : selon categorie_q)
+poids_propre_masse_volumique      = "moyenne"      # "moyenne" (EN 338) | "caracteristique"
+deversement_charge_rive_comprimee = true           # l_ef = 0,9 l + 2 h (EC5 Tab. 6.1)
 entraxe_antideversement_mm = 0.0
 
 limite_fleche_inst = 300.0

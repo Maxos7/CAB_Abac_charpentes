@@ -1,4 +1,4 @@
-# configs_sortie_vect.toml — Exports CSV depuis abaque_complet_global.csv
+# configs_sortie_vect.toml — Exports CSV depuis la vue "abaque" de resultats/abaque.duckdb
 # Référence complète : modeles_config.md
 # CLI : uv run abac-vect --toml-sortie configs_sortie_vect.toml
 
@@ -26,7 +26,7 @@ colonnes       = [
     "type_poutre", "pente_deg", "g_k_kNm2", "g2_k_kNm2",
     "entraxe_m", "longueur_m", "essence",
     "id_produit", "b_mm", "h_mm", "longueur_max_article_m",
-    "classe_resistance", "indice_de_classement"
+    "classe_resistance", "classe_estimee", "indice_de_classement"
 ]
 trier_par      = ["indice_de_classement"]
 # cles_groupe       = ["type_poutre", "pente_deg", "g_k_kNm2", "entraxe_m", "longueur_m", "essence"]
@@ -44,7 +44,7 @@ nom              = "verification calcul"
 description      = "Toutes portées vérifiées par section × config — sans doublons article"
 fichier_sortie   = "verification_calcul.csv"
 type             = "filtre"
-exclure_colonnes = ["id_produit", "libelle", "essence", "longueur_max_article_m", "indice_de_classement"]
+exclure_colonnes = ["id_produit", "libelle", "essence", "classe_estimee", "longueur_max_article_m", "indice_de_classement"]
 deduplicer       = true
 colonnes         = []
 trier_par        = ["type_poutre", "pente_deg", "entraxe_m", "longueur_m"]

@@ -196,3 +196,12 @@ class EspaceCombinaisonTenseur:
     # Masque ELS — (n_C,) bool — True pour les combinaisons ELS (γ=1.0), False pour ELU
     # Utilisé dans els_fleche.py pour ne calculer q_Q que sur les combinaisons ELS caractéristiques.
     els_mask: np.ndarray
+
+    # Projection d'une charge verticale unitaire sur les axes de la section
+    # (y, z) = type_poutre.decomposer_charges(1) ; angle de l'axe y avec la verticale.
+    facteur_y: float = 1.0
+    facteur_z: float = 0.0
+    inclinaison_axe_y_rad: float = 0.0
+
+    # Le fil suit le rampant (chevron) : compression oblique à l'appui (EC5 §6.2.2) applicable
+    compression_oblique: bool = False

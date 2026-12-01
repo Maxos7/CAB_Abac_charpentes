@@ -94,6 +94,8 @@ def regenerer(
             sys.exit(1)
         if strict:
             reglages.cfg.controles["mode_strict"] = True
+            for profil in reglages.profils:  # chaque profil porte sa propre copie des contrôles
+                profil.controles["mode_strict"] = True
 
         dict_résultats = run(source, reglages, stock_enrichi)
 

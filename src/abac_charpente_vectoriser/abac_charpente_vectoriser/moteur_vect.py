@@ -44,6 +44,7 @@ Usage Python :
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import sys
 from pathlib import Path
@@ -55,13 +56,15 @@ from .chargeur.depuis_csv import charger_depuis_csv
 from .chargeur.filtre import appliquer_filtres
 from .ec0.combinaisons import generer_combinaisons
 from .modeles.config_calcul import ConfigCalculVect, RegleFiltre
+from .modeles.config_materiau import ConfigMatériauVect
 from .pipeline.p1_charges import calculer_charges_caracteristiques
 from .pipeline.p2_combinaison import construire_espace
 from .pipeline.p3_elu import verifier_elu
 from .pipeline.p4_els import verifier_els
 from .pipeline.p5_synthese import ResultatPortee, synthetiser
-from .sortie.abaque_complet import construire_df_complet, exporter_abaque_complet
-from .sortie.vues import appliquer_vues_depuis_toml
+from .sortie.abaque_complet import construire_df_complet
+from .sortie.base_duck import BaseAbaque, creer_vue_abaque
+from .sortie.vues import appliquer_vues_depuis_toml, exporter_abaque_csv
 from .types_poutre import TYPES_POUTRE
 
 
@@ -107,14 +110,100 @@ def _configurer_loguru(verbose: bool) -> None:
         )
 
 
-# Abréviations pour construire les IDs de combinaisons uniques
+# Abréviations pour construire les IDs de combinaisons uniques : TOUS les champs multi-valués
+# (ceux développés par ``_developper_produit_cartesien``) y figurent, sinon deux combinaisons
+# différentes porteraient le même ``id_config_calcul``.
 _ABBREV_COMBO: dict[str, str] = {
+    "L_min_m": "Lmin",
+    "L_max_m": "Lmax",
     "pente_deg": "P",
     "entraxe_m": "E",
     "classe_service": "CS",
+    "g_k_kNm2": "G",
+    "g2_k_kNm2": "G2",
+    "q_k_kNm2": "Q",
+    "s_k_kNm2": "S",
+    "w_k_kNm2": "W",
     "longueur_appui_mm": "La",
     "k_c90": "kc90",
+    "altitude_m": "Alt",
 }
+
+
+def _formater_valeur_id(val: object) -> str:
+    """Valeur numérique compacte pour un identifiant (``4.0`` → ``4``, ``0.218`` → ``0.218``)."""
+    return f"{val:g}" if isinstance(val, (int, float)) else str(val)
+
+
+def _dedupliquer_sections(
+    materiaux: list[ConfigMatériauVect],
+) -> tuple[list[ConfigMatériauVect], list[int]]:
+    """Regroupe les articles de même section/classe : le calcul ne dépend pas de l'article.
+
+    Deux articles qui ne diffèrent que par ``id_produit``, ``libelle``, ``essence`` ou
+    ``classe_estimee`` donnent exactement les mêmes taux. On ne calcule que les sections distinctes.
+
+    Returns
+    -------
+    tuple
+        ``(uniques, idx_unique)`` : ``idx_unique[i]`` est l'indice dans ``uniques`` de l'article ``i``.
+    """
+    index: dict[ConfigMatériauVect, int] = {}
+    uniques: list[ConfigMatériauVect] = []
+    idx_unique: list[int] = []
+    for m in materiaux:
+        cle = dataclasses.replace(m, id_produit="", libelle="", essence="", classe_estimee=False)
+        if cle not in index:
+            index[cle] = len(uniques)
+            uniques.append(cle)
+        idx_unique.append(index[cle])
+    return uniques, idx_unique
+
+
+def _longueurs_max_articles(
+    chemin_stock: Path,
+    mappage_colonnes: dict[str, str],
+    materiaux: list[ConfigMatériauVect],
+) -> list[float | None]:
+    """Longueur commerciale max de chaque article, lue dans le CSV stock (jointure en sortie uniquement).
+
+    La valeur ``L_max_m`` du stock n'entre jamais dans le calcul. Jointure sur ``id_produit`` (article
+    exact) ; à défaut, repli sur l'identifiant ``classe_b×h`` (maximum par section). ``None`` si inconnue.
+    Pas de repli silencieux : une erreur de lecture arrête le calcul (sinon ``longueur_dépassée``
+    ne serait pas appliqué).
+    """
+    from loguru import logger
+
+    df: pd.DataFrame = pd.read_csv(chemin_stock, sep=";", comment="#", low_memory=False)
+    if mappage_colonnes:
+        df = df.rename(columns={v: k for k, v in mappage_colonnes.items() if v != k})
+    if "L_max_m" not in df.columns:
+        return [None] * len(materiaux)
+
+    if "id_produit" in df.columns:
+        df["id_produit"] = df["id_produit"].fillna("").astype(str)  # même cast que le chargeur
+        table: dict[str, float] = (
+            df[["id_produit", "L_max_m"]].dropna(subset=["L_max_m"])
+            .drop_duplicates("id_produit").set_index("id_produit")["L_max_m"].astype(float).to_dict()
+        )
+        logger.info("longueur_max_article_m lue depuis le stock (jointure id_produit)")
+        return [table.get(m.id_produit) for m in materiaux]
+
+    if {"classe_resistance", "b_mm", "h_mm"}.issubset(df.columns):
+        d = df.dropna(subset=["b_mm", "h_mm", "L_max_m"]).copy()
+        d["_id"] = (
+            d["classe_resistance"].astype(str) + "_" + d["b_mm"].astype(float).astype(int).astype(str)
+            + "x" + d["h_mm"].astype(float).astype(int).astype(str)
+        )  # même convention que ConfigMatériauVect.__post_init__
+        table = d.groupby("_id")["L_max_m"].max().astype(float).to_dict()
+        logger.info("longueur_max_article_m lue depuis le stock (jointure id_config_materiau reconstruit)")
+        return [table.get(m.id_config_materiau) for m in materiaux]
+
+    logger.warning(
+        "Enrichissement L_max_m ignoré : colonnes id_produit / b_mm / h_mm / classe_resistance "
+        "absentes du stock"
+    )
+    return [None] * len(materiaux)
 
 
 def _lire_toml(chemin_toml: Path) -> dict:
@@ -160,13 +249,14 @@ def _developper_produit_cartesien(config_dict: dict) -> list[dict]:
         "w_k_kNm2",
         "longueur_appui_mm",
         "k_c90",
+        "altitude_m",
     ]
 
     listes: dict[str, list] = {}
     scalaires: dict[str, object] = {}
     for k, v in config_dict.items():
         if k in champs_multi and isinstance(v, list):
-            listes[k] = v
+            listes[k] = list(dict.fromkeys(v))  # doublons retirés (ordre conservé)
         else:
             scalaires[k] = v
 
@@ -240,12 +330,12 @@ def _regenerer_stock(
         chemin_calcul: Path = dict_filtres[nom_filtre]
         logger.info(f"Stock filtré '{nom_filtre}' : {chemin_calcul}")
     else:
-        chemin_calcul = stock_enrichi_path
         if reglages.filtres:
-            logger.warning(
+            raise ValueError(
                 f"Filtre '{nom_filtre}' introuvable dans configs_filtre_regen.toml "
-                f"— utilisation de stock_enrichi.csv"
+                f"(filtres disponibles : {list(dict_filtres)})"
             )
+        chemin_calcul = stock_enrichi_path
         logger.info(f"Stock enrichi : {chemin_calcul}")
 
     return chemin_calcul
@@ -262,6 +352,7 @@ def run(
     chemin_toml_entree: Path = Path("configs_entree_vect.toml"),
     chemin_toml_regen: Path = Path("configs_regen.toml"),
     sauvegarder_tenseurs: bool = False,
+    exporter_complet: bool = False,
 ) -> list[ResultatPortee]:
     """Exécute le pipeline complet de calcul EC5 vectorisé.
 
@@ -299,6 +390,9 @@ def run(
     sauvegarder_tenseurs:
         Si True, sauvegarde les tenseurs de taux dans ``resultats/tenseurs.duckdb``
         (table ``taux`` avec colonnes ``FLOAT[]`` par matériau, table ``materiaux_combo``).
+    exporter_complet:
+        Si True, exporte aussi la vue ``abaque`` en ``abaque_complet_global.csv`` (très volumineux :
+        une ligne par article × longueur × combinaison). Défaut : non — tout est dans ``abaque.duckdb``.
 
     Returns
     -------
@@ -374,7 +468,20 @@ def run(
         logger.info(f"Store tenseurs DuckDB : {chemin_sortie / 'tenseurs.duckdb'}")
 
     tous_resultats: list[ResultatPortee] = []
-    tous_df_complet: list[pd.DataFrame] = []  # accumulateur pour le fichier global
+    ids_vus: set[str] = set()  # unicité des id_config_calcul développés
+    ids_base_vus: set[str] = set()
+
+    # Le calcul ne dépend que de la section/classe : on calcule les sections distinctes une fois ;
+    # chaque article y renvoie par son indice (id_section). Les résultats vont dans la base DuckDB
+    # par blocs (jamais accumulés en mémoire).
+    sections_globales, section_de_article = _dedupliquer_sections(tous_materiaux)
+    pos_article: dict[int, int] = {id(m): i for i, m in enumerate(tous_materiaux)}
+    perimetres: dict[str, list[int]] = {}
+    base: BaseAbaque = BaseAbaque(chemin_sortie / "abaque.duckdb")
+    logger.info(
+        f"{len(sections_globales)} sections distinctes pour {len(tous_materiaux)} articles "
+        f"→ base {chemin_sortie / 'abaque.duckdb'}"
+    )
 
     # ── Boucle sur les configs du TOML ────────────────────────────────────────
     for cfg_brut in configs_brutes:
@@ -391,6 +498,14 @@ def run(
             )
             continue
         logger.info(f"  {len(materiaux_filtres)} matériaux retenus après filtrage")
+        if config_base.id_config_calcul in ids_base_vus:
+            raise ValueError(f"id_config_calcul en double dans le TOML : '{config_base.id_config_calcul}'")
+        ids_base_vus.add(config_base.id_config_calcul)
+        ids_articles: list[int] = [pos_article[id(m)] for m in materiaux_filtres]
+        perimetres[config_base.id_config_calcul] = ids_articles
+        ids_sec: list[int] = list(dict.fromkeys(section_de_article[i] for i in ids_articles))
+        materiaux_filtres = [sections_globales[i] for i in ids_sec]
+        logger.info(f"  {len(materiaux_filtres)} sections distinctes à calculer")
 
         # Développement produit cartésien (hors filtres)
         cfg_sans_filtres: dict = cfg_brut.copy()
@@ -406,22 +521,22 @@ def run(
             # ── ID unique du combo (paramètres variables uniquement) ──────────
             suffix_parts: list[str] = []
             for champ, abbrev in _ABBREV_COMBO.items():
-                val_brut = cfg_brut.get(champ)
-                if isinstance(val_brut, list):  # champ multi-valué → inclus dans l'ID
+                if isinstance(cfg_brut.get(champ), list):  # champ multi-valué → inclus dans l'ID
                     val = combo.get(champ)
                     if val is not None:
-                        val_str: str = (
-                            str(int(val))
-                            if isinstance(val, float) and val == int(val)
-                            else str(val)
-                        )
-                        suffix_parts.append(f"{abbrev}{val_str}")
+                        suffix_parts.append(f"{abbrev}{_formater_valeur_id(val)}")
 
             id_unique: str = (
                 f"{config_base.id_config_calcul}_{'_'.join(suffix_parts)}"
                 if suffix_parts
                 else config_base.id_config_calcul
             )
+            if id_unique in ids_vus:
+                raise ValueError(
+                    f"Identifiant de combinaison en double : '{id_unique}' "
+                    f"(deux [[config_calcul]] de même id_config_calcul ?)"
+                )
+            ids_vus.add(id_unique)
             config.id_config_calcul = id_unique  # propagé dans tous les exports
 
             # Vérification type_poutre
@@ -506,7 +621,8 @@ def run(
 
             # Synthèse
             resultats = synthetiser(
-                longueurs_m, taux_elu, taux_els, materiaux_filtres, config
+                longueurs_m, taux_elu, taux_els, materiaux_filtres, config,
+                combo_elu=combo_elu, combo_els=combo_els,
             )
             resultats_config.extend(resultats)
 
@@ -526,7 +642,7 @@ def run(
                 limite_fleche_fin_eff=espace.limite_fleche_fin,
                 limite_fleche_2_eff=espace.limite_fleche_2,
             )
-            tous_df_complet.append(df_combo)
+            base.ajouter_combinaison(df_combo, np.array(ids_sec), config_base.id_config_calcul)
 
             # Sauvegarde tenseurs DuckDB optionnelle
             if store_tenseurs is not None:
@@ -548,122 +664,46 @@ def run(
 
         tous_resultats.extend(resultats_config)
 
-    # ── Export global unique (toutes configs confondues) ──────────────────────
-    df_complet_global: pd.DataFrame = (
-        pd.concat(tous_df_complet, ignore_index=True)
-        if tous_df_complet
-        else pd.DataFrame()
+    # ── Référentiels + vue « abaque » (longueur max article, indice de classement) ────────────────
+    articles: pd.DataFrame = pd.DataFrame(
+        {
+            "id_article": range(len(tous_materiaux)),
+            "id_produit": [m.id_produit for m in tous_materiaux],
+            "libelle": [m.libelle for m in tous_materiaux],
+            "essence": [m.essence for m in tous_materiaux],
+            "classe_estimee": [m.classe_estimee for m in tous_materiaux],
+            "id_section": section_de_article,
+            "longueur_max_article_m": pd.array(
+                _longueurs_max_articles(chemin_stock_calcul, mappage_colonnes, tous_materiaux),
+                dtype="Float64",
+            ),
+        }
     )
-    # Enrichissement : longueur commerciale max article depuis le stock (join sortie uniquement)
-    # La valeur L_max_m du stock n'est jamais traitée par le moteur de calcul —
-    # elle est lue directement depuis le CSV brut et jointe en fin de chaîne.
     try:
-        df_stock_brut: pd.DataFrame = pd.read_csv(
-            chemin_stock_calcul, sep=";", comment="#", low_memory=False
-        )
-        # Appliquer le mappage au CSV brut pour obtenir les noms internes
-        if mappage_colonnes:
-            df_stock_brut = df_stock_brut.rename(
-                columns={v: k for k, v in mappage_colonnes.items() if v != k}
-            )
-        col_lmax: str = "L_max_m"
-        if col_lmax in df_stock_brut.columns and not df_complet_global.empty:
-            # ── Jointure sur id_produit (granularité article exacte) ───────────
-            # Cast explicite en str pour correspondre à charger_depuis_csv (.astype(str))
-            if (
-                "id_produit" in df_stock_brut.columns
-                and "id_produit" in df_complet_global.columns
-            ):
-                df_stock_brut["id_produit"] = (
-                    df_stock_brut["id_produit"].fillna("").astype(str)
-                )
-                lmax_map: pd.DataFrame = (
-                    df_stock_brut[["id_produit", col_lmax]]
-                    .dropna(subset=[col_lmax])
-                    .drop_duplicates("id_produit")
-                    .rename(columns={col_lmax: "longueur_max_article_m"})
-                )
-                df_complet_global = df_complet_global.merge(
-                    lmax_map, on="id_produit", how="left"
-                )
-                logger.info("longueur_max_article_m ajoutée depuis le stock (jointure id_produit)")
-            # ── Fallback : reconstruction id_config_materiau depuis classe + b × h ─
-            # (même convention que ConfigMatériauVect.__post_init__)
-            elif {"classe_resistance", "b_mm", "h_mm"}.issubset(df_stock_brut.columns):
-                df_lmax: pd.DataFrame = df_stock_brut[
-                    ["classe_resistance", "b_mm", "h_mm", col_lmax]
-                ].copy()
-                df_lmax = df_lmax.dropna(subset=["b_mm", "h_mm", col_lmax])
-                df_lmax = df_lmax[
-                    np.isfinite(df_lmax["b_mm"].astype(float))
-                    & np.isfinite(df_lmax["h_mm"].astype(float))
-                ]
-                df_lmax["id_config_materiau"] = (
-                    df_lmax["classe_resistance"].astype(str)
-                    + "_"
-                    + df_lmax["b_mm"].astype(float).astype(int).astype(str)
-                    + "x"
-                    + df_lmax["h_mm"].astype(float).astype(int).astype(str)
-                )
-                lmax_map = (
-                    df_lmax.groupby("id_config_materiau")[col_lmax]
-                    .max()
-                    .reset_index()
-                    .rename(columns={col_lmax: "longueur_max_article_m"})
-                )
-                df_complet_global = df_complet_global.merge(
-                    lmax_map, on="id_config_materiau", how="left"
-                )
-                logger.info(
-                    "longueur_max_article_m ajoutée depuis le stock "
-                    "(jointure id_config_materiau reconstruit)"
-                )
+        base.ecrire_referentiels(sections_globales, articles, perimetres)
+        if "resultats" not in base._tables:
+            logger.warning("Aucun résultat calculé — aucune vue produite")
+        else:
+            config_indice: dict | None = None
+            if chemin_toml_sortie.exists():
+                config_indice = _lire_toml(chemin_toml_sortie).get("indice_de_classement", {})
+            creer_vue_abaque(base.con, config_indice)
+            n_lignes: int = base.con.execute("SELECT count(*) FROM abaque").fetchone()[0]
+            logger.info(f"abaque.duckdb → {n_lignes} lignes dans la vue 'abaque'")
+
+            if exporter_complet:
+                exporter_abaque_csv(base.con, chemin_sortie / "abaque_complet_global.csv")
+
+            # ── Vues dérivées depuis le TOML de sortie ────────────────────────────────────────
+            if chemin_toml_sortie.exists():
+                appliquer_vues_depuis_toml(base.con, chemin_toml_sortie, chemin_sortie)
             else:
                 logger.warning(
-                    "Enrichissement L_max_m ignoré : colonnes id_produit / "
-                    "b_mm / h_mm / classe_resistance absentes du stock"
+                    f"configs_sortie_vect.toml introuvable ({chemin_toml_sortie}) "
+                    f"— aucune vue dérivée produite"
                 )
-            # ── Marquer les lignes dont la portée dépasse la longueur max article
-            if (
-                "longueur_max_article_m" in df_complet_global.columns
-                and "longueur_m" in df_complet_global.columns
-            ):
-                masque_dep: pd.Series = (
-                    df_complet_global["longueur_max_article_m"].notna()
-                    & (df_complet_global["longueur_m"] > df_complet_global["longueur_max_article_m"])
-                )
-                df_complet_global.loc[masque_dep, "verifie"] = False
-                df_complet_global.loc[masque_dep, "verifie_raison"] = "longueur_dépassée"
-    except Exception as exc:
-        logger.warning(f"Enrichissement L_max_m ignoré : {exc}")
-
-    # ── Indice de classement ──────────────────────────────────────────────────
-    if chemin_toml_sortie.exists() and not df_complet_global.empty:
-        try:
-            from .sortie.abaque_complet import calculer_indice_de_classement
-
-            _toml_sortie: dict = _lire_toml(chemin_toml_sortie)
-            config_indice: dict = _toml_sortie.get("indice_de_classement", {})
-            if config_indice.get("actif", True):
-                df_complet_global["indice_de_classement"] = calculer_indice_de_classement(
-                    df_complet_global, config_indice
-                )
-                logger.info("indice_de_classement calculé et ajouté au DataFrame global")
-        except Exception as exc:
-            logger.warning(f"Calcul indice_de_classement ignoré : {exc}")
-
-    chemin_complet: Path = chemin_sortie / "abaque_complet_global.csv"
-    exporter_abaque_complet(df_complet_global, chemin_complet)
-    logger.info(f"abaque_complet_global.csv → {len(df_complet_global)} lignes")
-
-    # ── Vues dérivées depuis le TOML de sortie ────────────────────────────────
-    if chemin_toml_sortie.exists():
-        appliquer_vues_depuis_toml(df_complet_global, chemin_toml_sortie, chemin_sortie)
-    else:
-        logger.warning(
-            f"configs_sortie_vect.toml introuvable ({chemin_toml_sortie}) "
-            f"— aucune vue dérivée produite"
-        )
+    finally:
+        base.fermer()
 
     if store_tenseurs is not None:
         store_tenseurs.fermer()
@@ -673,6 +713,29 @@ def run(
         f"Pipeline terminé — {len(tous_resultats)} résultats dans {chemin_sortie}/"
     )
     return tous_resultats
+
+
+def regenerer_vues(
+    chemin_db: Path,
+    chemin_toml_sortie: Path = Path("configs_sortie_vect.toml"),
+    chemin_sortie: Path = Path("resultats"),
+) -> dict[str, Path]:
+    """Régénère les CSV de vues (et l'indice de classement) depuis une base existante, sans recalcul.
+
+    Utile pour ajuster ``configs_sortie_vect.toml`` (filtres, colonnes, poids de l'indice).
+    """
+    import duckdb
+
+    if not chemin_db.exists():
+        raise FileNotFoundError(f"Base introuvable : {chemin_db} — lancer d'abord le calcul")
+    if not chemin_toml_sortie.exists():
+        raise FileNotFoundError(f"TOML de sortie introuvable : {chemin_toml_sortie}")
+    con = duckdb.connect(str(chemin_db))
+    try:
+        creer_vue_abaque(con, _lire_toml(chemin_toml_sortie).get("indice_de_classement", {}))
+        return appliquer_vues_depuis_toml(con, chemin_toml_sortie, chemin_sortie)
+    finally:
+        con.close()
 
 
 def cli() -> None:
@@ -760,6 +823,18 @@ def cli() -> None:
         help="TOML de réglages du regen stock SAPEG (défaut : ./configs_regen.toml)",
     )
     parser.add_argument(
+        "--export-complet",
+        action="store_true",
+        dest="export_complet",
+        help="Exporte aussi abaque_complet_global.csv (très volumineux) ; tout est déjà dans abaque.duckdb",
+    )
+    parser.add_argument(
+        "--vues-seulement",
+        action="store_true",
+        dest="vues_seulement",
+        help="Régénère les CSV de vues depuis resultats/abaque.duckdb existant, sans recalculer",
+    )
+    parser.add_argument(
         "--tenseurs",
         action="store_true",
         help="Sauvegarder les tenseurs de taux dans resultats/tenseurs.duckdb (FLOAT[] par matériau)",
@@ -774,6 +849,10 @@ def cli() -> None:
 
     _configurer_loguru(args.verbose)
 
+    if args.vues_seulement:
+        regenerer_vues(args.sortie / "abaque.duckdb", args.toml_sortie, args.sortie)
+        return
+
     run(
         chemin_toml=args.toml_calcul,
         chemin_source=args.source,
@@ -785,6 +864,7 @@ def cli() -> None:
         chemin_toml_entree=args.toml_entree,
         chemin_toml_regen=args.toml_regen,
         sauvegarder_tenseurs=args.tenseurs,
+        exporter_complet=args.export_complet,
     )
 
 

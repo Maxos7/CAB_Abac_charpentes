@@ -1,4 +1,7 @@
-# Récapitulatif des colonnes — `abaque_complet_global.csv`
+# Récapitulatif des colonnes — vue `abaque` de `resultats/abaque.duckdb`
+
+> Le calcul n'écrit plus `abaque_complet_global.csv` (plusieurs dizaines de Go) : le détail est dans la base DuckDB (tables `configs`, `sections`, `articles`, `perimetres`, `resultats` ; vue `abaque` = ancien tableau, mêmes colonnes + `classe_estimee`). Export CSV complet : option `--export-complet`.
+
 
 > **Référence normative** : EN 1995-1-1 (EC5) + EN 1990 (EC0) + Annexe Nationale France.
 > Toutes les vérifications retournent un **taux d'utilisation** $\eta \in [0, +\infty[$  

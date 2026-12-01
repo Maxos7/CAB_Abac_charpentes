@@ -133,6 +133,7 @@ def synthetiser(
                 longueur_max_admissible_m=L_max,
                 taux_determinant=taux_det,
                 verif_determinante=verif_det,
+                combinaison_determinante=combo_det,
                 taux_par_verif=taux_par_verif,
             )
         )

@@ -17,74 +17,42 @@ import pandas as pd
 
 
 @lru_cache(maxsize=1)
-def _charger_cpe_table() -> dict[str, float]:
-    """Charge les coefficients c_pe depuis le CSV normatif.
-
-    Returns
-    -------
-    dict[str, float]
-        Dictionnaire ``{type_toiture: c_pe}``.
-    """
+def _charger_cpe_table() -> pd.DataFrame:
+    """Charge la table c_pe (pression et dépression) indexée par type de toiture."""
     chemin: str = str(
         files("abac_charpente_vectoriser.donnees").joinpath("ec1_cpe_vent.csv")
     )
-    df: pd.DataFrame = pd.read_csv(chemin, sep=";", comment="#")
-    return dict(zip(df["type_toiture"], df["c_pe"]))
+    return pd.read_csv(chemin, sep=";", comment="#").set_index("type_toiture")
 
 
-def c_pe(type_toiture: str) -> float:
-    """Coefficient de pression extérieure c_pe — AN France.
-
-    Parameters
-    ----------
-    type_toiture:
-        Type de toiture ("1_pan", "2_pans", "terrasse").
-
-    Returns
-    -------
-    float
-        Coefficient c_pe (valeur absolue — toujours positif pour pression).
+def c_pe(type_toiture: str, depression: bool = False) -> float:
+    """Coefficient c_pe (valeur absolue) : pression ou dépression (soulèvement).
 
     Raises
     ------
     KeyError
-        Si ``type_toiture`` n'est pas dans la table normative.
+        Si ``type_toiture`` n'est pas dans la table.
     """
-    table: dict[str, float] = _charger_cpe_table()
-    if type_toiture not in table:
+    table: pd.DataFrame = _charger_cpe_table()
+    if type_toiture not in table.index:
         raise KeyError(
             f"type_toiture '{type_toiture}' non trouvé dans ec1_cpe_vent.csv. "
-            f"Valeurs disponibles : {list(table.keys())}"
+            f"Valeurs disponibles : {list(table.index)}"
         )
-    return table[type_toiture]
+    return float(table.loc[type_toiture, "c_pe_depression" if depression else "c_pe"])
 
 
 def charge_vent_kNm(
     w_k_kNm2: float,
     type_toiture: str,
     entraxe_m: float,
+    depression: bool = False,
+    c_pe_force: float | None = None,
 ) -> float:
-    """Charge linéique caractéristique de vent sur une poutre — EN 1991-1-4.
+    """Charge linéique de vent PERPENDICULAIRE au rampant, en kN/m (valeur absolue).
 
-    q_w_kNm = |w_k × c_pe × entraxe|   [kN/m linéaire]
-
-    La valeur absolue est retournée — la direction du vent (pression/dépression)
-    est gérée par les combinaisons EC0 (le vent est toujours pris en pression
-    dans la simplification AN France).
-
-    Parameters
-    ----------
-    w_k_kNm2:
-        Pression de référence de vent en kN/m².
-    type_toiture:
-        Type de toiture pour sélection de c_pe.
-    entraxe_m:
-        Entraxe entre poutres en mètres.
-
-    Returns
-    -------
-    float
-        Charge linéique caractéristique de vent en kN/m.
+    q_w = w_k × c_pe × entraxe. Le sens (pression / soulèvement) est porté par la
+    combinaison EC0 (``sens_vent``). ``c_pe_force`` remplace la valeur du CSV.
     """
-    c_pe_val: float = c_pe(type_toiture)
-    return abs(w_k_kNm2 * c_pe_val * entraxe_m)
+    c: float = c_pe_force if c_pe_force is not None else c_pe(type_toiture, depression)
+    return abs(w_k_kNm2 * c * entraxe_m)

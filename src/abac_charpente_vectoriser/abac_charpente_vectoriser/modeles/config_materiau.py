@@ -122,6 +122,8 @@ class ConfigMatériauVect:
     id_produit: str = ""
     libelle: str = ""
     essence: str = ""
+    # True si la classe de résistance n'est pas écrite sur l'article (estimée par le regen stock)
+    classe_estimee: bool = False
 
     def __post_init__(self) -> None:
         """Génère id_config_materiau si absent, depuis classe + section."""

@@ -21,6 +21,21 @@ from ..modeles.config_calcul import ConfigCalculVect
 from ..modeles.config_materiau import ConfigMatériauVect
 
 
+# Colonnes de ``construire_df_complet`` stockées une seule fois par combinaison (table ``configs``)
+COLS_CONFIG: tuple[str, ...] = (
+    "id_config_calcul", "type_poutre", "usage", "pente_deg", "entraxe_m", "classe_service",
+    "g_k_kNm2", "g2_k_kNm2", "q_k_kNm2", "categorie_q", "s_k_kNm2", "w_k_kNm2",
+    "type_toiture_vent", "double_flexion", "fleches_double", "contre_fleche_mm", "second_oeuvre",
+    "entraxe_antideversement_mm", "longueur_appui_mm", "limite_fleche_inst",
+    "limite_fleche_fin_brut", "limite_fleche_fin", "limite_fleche_2",
+)
+# Colonnes décrivant l'article / la section : portées par les tables ``articles`` et ``sections``
+COLS_MATERIAU: tuple[str, ...] = (
+    "id_produit", "libelle", "essence", "id_config_materiau", "classe_resistance",
+    "classe_estimee", "b_mm", "h_mm",
+)
+
+
 def construire_df_complet(
     longueurs_m: np.ndarray,
     taux_elu: dict[str, np.ndarray],
@@ -72,80 +87,91 @@ def construire_df_complet(
         DataFrame prêt pour concaténation ou export.
     """
     n_L: int = len(longueurs_m)
-    lignes: list[dict] = []
+    n_M: int = len(materiaux)
+    n: int = n_L * n_M
 
-    for m, mat in enumerate(materiaux):
-        for l_idx in range(n_L):
-            ligne: dict = {
-                "id_config_calcul": config.id_config_calcul,
-                # ── Composantes de la configuration de calcul ──────────────────
-                "type_poutre": config.type_poutre,
-                "usage": config.usage,
-                "pente_deg": config.pente_deg,
-                "entraxe_m": config.entraxe_m,
-                "classe_service": config.classe_service,
-                # Charges brutes surfaciques (kN/m²)
-                "g_k_kNm2": config.g_k_kNm2,
-                "g2_k_kNm2": config.g2_k_kNm2,
-                "q_k_kNm2": config.q_k_kNm2,
-                "categorie_q": config.categorie_q,
-                "s_k_kNm2": config.s_k_kNm2,
-                "w_k_kNm2": config.w_k_kNm2,
-                "type_toiture_vent": config.type_toiture_vent,
-                # Options de vérification
-                "double_flexion": config.double_flexion,
-                "fleches_double": config.fleches_double,
-                "contre_fleche_mm": config.contre_fleche_mm,
-                "second_oeuvre": config.second_oeuvre,
-                "entraxe_antideversement_mm": config.entraxe_antideversement_mm,
-                "longueur_appui_mm": config.longueur_appui_mm,
-                "limite_fleche_inst": limite_fleche_inst_eff,
-                "limite_fleche_fin_brut": limite_fleche_fin_brut_eff,
-                "limite_fleche_fin": limite_fleche_fin_eff,
-                "limite_fleche_2": limite_fleche_2_eff,
-                # ── Article ────────────────────────────────────────────────────
-                "id_produit": mat.id_produit,
-                "libelle": mat.libelle,
-                "essence": mat.essence,
-                "id_config_materiau": mat.id_config_materiau,
-                "classe_resistance": mat.classe_resistance,
-                "b_mm": mat.b_mm,
-                "h_mm": mat.h_mm,
-                "longueur_m": round(float(longueurs_m[l_idx]), 3),
-            }
-            # Vérifications adimensionnelles (k_crit, k_c_y, k_c_z)
-            _ELU_ADIM: frozenset[str] = frozenset({"k_crit", "k_c_y", "k_c_z"})
+    # Ordre des lignes : matériau (axe lent) puis longueur (axe rapide).
+    def par_mat(valeurs: list) -> np.ndarray:
+        """Une valeur par matériau répétée sur toutes les longueurs."""
+        return np.repeat(np.asarray(valeurs, dtype=object), n_L)
 
-            # Taux ELU + combis + valeurs intermédiaires
-            for id_v, taux in taux_elu.items():
-                ligne[f"elu_{id_v}"] = round(float(taux[l_idx, m]), 4)
-                if combo_elu is not None:
-                    ligne[f"elu_{id_v}_combi"] = str(combo_elu[id_v][l_idx, m])
-                if valeur_elu is not None and id_v in valeur_elu:
-                    unite = "adim" if id_v in _ELU_ADIM else "MPa"
-                    ligne[f"elu_{id_v}_val_{unite}"] = round(float(valeur_elu[id_v][l_idx, m]), 4)
+    def aplatir(arr: np.ndarray) -> np.ndarray:
+        """``(n_L, n_M)`` → vecteur ``(n,)`` dans l'ordre matériau puis longueur."""
+        return np.asarray(arr).T.ravel()
 
-            # Taux ELS + combis + valeurs intermédiaires
-            for id_v, taux in taux_els.items():
-                ligne[f"els_{id_v}"] = round(float(taux[l_idx, m]), 4)
-                if combo_els is not None and id_v in combo_els:
-                    ligne[f"els_{id_v}_combi"] = str(combo_els[id_v][l_idx, m])
-                if valeur_els is not None and id_v in valeur_els:
-                    ligne[f"els_{id_v}_val_mm"] = round(float(valeur_els[id_v][l_idx, m]), 4)
+    cols: dict[str, object] = {
+        "id_config_calcul": config.id_config_calcul,
+        # ── Composantes de la configuration de calcul ──────────────────────────
+        "type_poutre": config.type_poutre,
+        "usage": config.usage,
+        "pente_deg": config.pente_deg,
+        "entraxe_m": config.entraxe_m,
+        "classe_service": config.classe_service,
+        # Charges brutes surfaciques (kN/m²)
+        "g_k_kNm2": config.g_k_kNm2,
+        "g2_k_kNm2": config.g2_k_kNm2,
+        "q_k_kNm2": config.q_k_kNm2,
+        "categorie_q": config.categorie_q,
+        "s_k_kNm2": config.s_k_kNm2,
+        "w_k_kNm2": config.w_k_kNm2,
+        "type_toiture_vent": config.type_toiture_vent,
+        # Options de vérification
+        "double_flexion": config.double_flexion,
+        "fleches_double": config.fleches_double,
+        "contre_fleche_mm": config.contre_fleche_mm,
+        "second_oeuvre": config.second_oeuvre,
+        "entraxe_antideversement_mm": config.entraxe_antideversement_mm,
+        "longueur_appui_mm": config.longueur_appui_mm,
+        "limite_fleche_inst": limite_fleche_inst_eff,
+        "limite_fleche_fin_brut": limite_fleche_fin_brut_eff,
+        "limite_fleche_fin": limite_fleche_fin_eff,
+        "limite_fleche_2": limite_fleche_2_eff,
+        # ── Article ────────────────────────────────────────────────────────────
+        "id_produit": par_mat([m.id_produit for m in materiaux]),
+        "libelle": par_mat([m.libelle for m in materiaux]),
+        "essence": par_mat([m.essence for m in materiaux]),
+        "id_config_materiau": par_mat([m.id_config_materiau for m in materiaux]),
+        "classe_resistance": par_mat([m.classe_resistance for m in materiaux]),
+        "classe_estimee": np.repeat(np.array([m.classe_estimee for m in materiaux], dtype=bool), n_L),
+        "b_mm": np.repeat(np.array([np.nan if m.b_mm is None else m.b_mm for m in materiaux], dtype=float), n_L),
+        "h_mm": np.repeat(np.array([np.nan if m.h_mm is None else m.h_mm for m in materiaux], dtype=float), n_L),
+        "longueur_m": np.tile(np.round(np.asarray(longueurs_m, dtype=float), 3), n_M),
+    }
 
-            # taux_global = max des taux uniquement (exclut les colonnes _val)
-            tous_ids: list[str] = list({**taux_elu, **taux_els}.keys())
-            tous: list[float] = [
-                float(t[l_idx, m]) for t in {**taux_elu, **taux_els}.values()
-            ]
-            taux_max: float = max(tous)
-            ligne["taux_global"] = round(taux_max, 4)
-            ligne["verifie"] = taux_max <= 1.0
-            ligne["verifie_raison"] = tous_ids[tous.index(taux_max)]
+    # Vérifications adimensionnelles (k_crit, k_c_y, k_c_z)
+    _ELU_ADIM: frozenset[str] = frozenset({"k_crit", "k_c_y", "k_c_z"})
 
-            lignes.append(ligne)
+    # Taux ELU + combis + valeurs intermédiaires
+    for id_v, taux in taux_elu.items():
+        cols[f"elu_{id_v}"] = np.round(aplatir(taux).astype(float), 4)
+        if combo_elu is not None:
+            cols[f"elu_{id_v}_combi"] = aplatir(combo_elu[id_v]).astype(str)
+        if valeur_elu is not None and id_v in valeur_elu:
+            unite = "adim" if id_v in _ELU_ADIM else "MPa"
+            cols[f"elu_{id_v}_val_{unite}"] = np.round(aplatir(valeur_elu[id_v]).astype(float), 4)
 
-    return pd.DataFrame(lignes)
+    # Taux ELS + combis + valeurs intermédiaires
+    for id_v, taux in taux_els.items():
+        cols[f"els_{id_v}"] = np.round(aplatir(taux).astype(float), 4)
+        if combo_els is not None and id_v in combo_els:
+            cols[f"els_{id_v}_combi"] = aplatir(combo_els[id_v]).astype(str)
+        if valeur_els is not None and id_v in valeur_els:
+            cols[f"els_{id_v}_val_mm"] = np.round(aplatir(valeur_els[id_v]).astype(float), 4)
+
+    # taux_global = max des taux uniquement (exclut les colonnes _val)
+    tous: dict[str, np.ndarray] = {**taux_elu, **taux_els}
+    tous_ids: list[str] = list(tous.keys())
+    pile: np.ndarray = np.stack([aplatir(t).astype(float) for t in tous.values()])  # (n_verif, n)
+    idx_max: np.ndarray = np.argmax(pile, axis=0)
+    taux_max: np.ndarray = pile[idx_max, np.arange(n)]
+    cols["taux_global"] = np.round(taux_max, 4)
+    cols["verifie"] = taux_max <= 1.0
+    cols["verifie_raison"] = np.asarray(tous_ids, dtype=object)[idx_max]
+
+    # Indice du matériau dans la liste fournie (clé de jointure vers les articles, retirée en sortie)
+    cols["_idx_mat"] = np.repeat(np.arange(n_M), n_L)
+
+    return pd.DataFrame(cols, index=pd.RangeIndex(n))
 
 
 def renommer_cols_elu_els(df: pd.DataFrame) -> pd.DataFrame:

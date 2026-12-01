@@ -10,3 +10,5 @@ lambda_rel_m_0;0.75;EC5 §6.3.3(4) — en-dessous : k_crit=1.0
 lambda_rel_m_1;1.40;EC5 §6.3.3(4) — au-dessus : zone instable
 beta_c_massif;0.20;EC5 §6.3.2(4) — imperfection flambement bois massif/reconstitué
 beta_c_lamelle;0.10;EC5 §6.3.2(4) — imperfection flambement bois lamellé-collé
+rapport_rho_moyen_massif;1.20;EN 338 — ρ_mean/ρ_k bois massif (C24 : 420/350, D : environ 1,2)
+rapport_rho_moyen_lamelle;1.10;EN 14080 — ρ_mean/ρ_k lamellé-collé (GL24h : 420/385) — à confirmer

@@ -1,36 +1,43 @@
 """
 sortie.vues
 ===========
-Moteur d'application des vues de sortie depuis ``abaque_complet_global.csv``.
+Vues de sortie : des requêtes SQL sur la vue ``abaque`` de la base DuckDB (voir ``base_duck``).
 
-Chaque vue est définie dans un fichier TOML externe (``configs_sortie_vect.toml``).
-Elle produit un fichier CSV dérivé selon deux types :
+Chaque vue est définie dans un fichier TOML externe (``configs_sortie_vect.toml``) et produit un CSV
+(séparateur ``;``, UTF-8 avec BOM pour Excel, booléens ``True``/``False``). Deux types :
 
 - ``agregation`` : longueur maximale admissible par groupe.
   Les champs ``groupby`` et ``colonnes`` sont déclarés dans le TOML.
   La vérification déterminante et le taux déterminant sont calculés automatiquement.
 - ``filtre``     : sélection de lignes + colonnes sans agrégation.
-  Utile pour isoler une classe, une config ou une plage de portées.
+  Options : ``colonnes``, ``exclure_colonnes``, ``deduplicer``, ``trier_par``,
+  ``cles_groupe`` + ``limite_par_groupe``.
 
-Les filtres s'appliquent avant l'agrégation ou la sélection (AND logic).
+Les filtres (``[[vue.filtres]]``) s'appliquent avant l'agrégation ou la sélection (ET logique).
+Opérateurs : egal, different, inferieur, superieur, inferieur_egal, superieur_egal, contient, in.
+Un filtre sur une colonne absente est ignoré.
 
-Usage standalone (après un run CLI) :
+Usage standalone (après un calcul) :
+    import duckdb
     from pathlib import Path
-    import pandas as pd
     from abac_charpente_vectoriser.sortie.vues import appliquer_vues_depuis_toml
 
-    df = pd.read_csv("resultats/abaque_complet_global.csv", sep=";")
-    appliquer_vues_depuis_toml(df, Path("configs_sortie_vect.toml"), Path("resultats"))
+    con = duckdb.connect("resultats/abaque.duckdb")
+    appliquer_vues_depuis_toml(con, Path("configs_sortie_vect.toml"), Path("resultats"))
 """
 
 from __future__ import annotations
 
+import shutil
 import sys
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 
 from .abaque_complet import renommer_cols_elu_els
+
+_BOM = b"\xef\xbb\xbf"
 
 
 def _lire_toml(chemin: Path) -> dict:
@@ -46,249 +53,210 @@ def _lire_toml(chemin: Path) -> dict:
         return tomllib.load(f)
 
 
+def _q(nom: str) -> str:
+    return '"' + nom.replace('"', '""') + '"'
+
+
 # ── Filtrage ──────────────────────────────────────────────────────────────────
 
 
-def _coerce_vers_dtype_col(col: pd.Series, valeur) -> object:
-    """Convertit ``valeur`` vers le dtype de la colonne pour éviter les faux négatifs.
+def _sql(valeur) -> str:
+    """Littéral SQL d'une valeur Python (bool, nombre, texte)."""
+    if isinstance(valeur, bool):
+        return "TRUE" if valeur else "FALSE"
+    if isinstance(valeur, (int, float)):
+        return repr(valeur)
+    return "'" + str(valeur).replace("'", "''") + "'"
 
-    Cas traités :
-    - colonne bool + valeur str (ex. ``"True"``/``"False"``) → bool Python.
-    - colonne str/object + valeur bool → str (``"True"``/``"False"``).
+
+def _clause_where(types: dict[str, str], filtres: list[dict]) -> tuple[str, list]:
+    """Construit ``WHERE …`` (ET logique) depuis les filtres du TOML ; valeurs en littéraux SQL.
+
+    ``types`` : ``{colonne: type SQL}`` de la vue ``abaque``. Un filtre sur une colonne absente est ignoré.
+    Colonne booléenne + valeur ``"True"``/``"False"`` → booléen ; colonne texte + valeur booléenne → texte.
     """
-    if pd.api.types.is_bool_dtype(col) and isinstance(valeur, str):
-        return valeur.strip().lower() == "true"
-    if col.dtype == object and isinstance(valeur, bool):
-        return str(valeur)
-    return valeur
-
-
-def _appliquer_filtres(df: pd.DataFrame, filtres: list[dict]) -> pd.DataFrame:
-    """Applique une liste de filtres (AND logic) sur le DataFrame.
-
-    Chaque filtre est un dict avec les clés ``champ``, ``operateur``, ``valeur``.
-
-    Opérateurs supportés
-    --------------------
-    egal, different, inferieur, superieur, inferieur_egal, superieur_egal,
-    contient (sous-chaîne, insensible à la casse), in (liste de valeurs).
-
-    Parameters
-    ----------
-    df:
-        DataFrame source.
-    filtres:
-        Liste de dicts décrivant les filtres (issus du TOML).
-
-    Returns
-    -------
-    pd.DataFrame
-        Sous-ensemble filtré (copie).
-    """
-    masque: pd.Series = pd.Series(True, index=df.index)
+    morceaux: list[str] = []
+    params: list = []
     for f in filtres:
         champ: str = f["champ"]
         op: str = f["operateur"]
         valeur = f["valeur"]
-
-        if champ not in df.columns:
+        if champ not in types:
             continue
-
-        col: pd.Series = df[champ]
-
-        if op == "egal":
-            v = _coerce_vers_dtype_col(col, valeur)
-            masque &= col == v
-        elif op == "different":
-            v = _coerce_vers_dtype_col(col, valeur)
-            masque &= col != v
-        elif op == "inferieur":
-            masque &= col < valeur
-        elif op == "superieur":
-            masque &= col > valeur
-        elif op == "inferieur_egal":
-            masque &= col <= valeur
-        elif op == "superieur_egal":
-            masque &= col >= valeur
+        col = _q(champ)
+        if op in ("egal", "different"):
+            if types[champ] == "BOOLEAN" and isinstance(valeur, str):
+                valeur = valeur.strip().lower() == "true"
+            elif types[champ] == "VARCHAR" and isinstance(valeur, bool):
+                valeur = str(valeur)
+            morceaux.append(f"{col} = {_sql(valeur)}" if op == "egal" else f"{col} IS DISTINCT FROM {_sql(valeur)}")
+        elif op in ("inferieur", "superieur", "inferieur_egal", "superieur_egal"):
+            signe = {"inferieur": "<", "superieur": ">", "inferieur_egal": "<=", "superieur_egal": ">="}[op]
+            morceaux.append(f"{col} {signe} {_sql(valeur)}")
         elif op == "contient":
-            masque &= col.astype(str).str.contains(str(valeur), case=False, na=False)
+            morceaux.append(f"contains(lower(CAST({col} AS VARCHAR)), lower({_sql(str(valeur))}))")
         elif op == "in":
-            valeur_list: list = valeur if isinstance(valeur, list) else [valeur]
-            masque &= col.isin(valeur_list)
+            liste: list = valeur if isinstance(valeur, list) else [valeur]
+            if liste:
+                morceaux.append(f"{col} IN ({', '.join(_sql(v) for v in liste)})")
+            else:
+                morceaux.append("FALSE")
         else:
             raise ValueError(
                 f"Opérateur de filtre inconnu : '{op}'. "
                 f"Disponibles : egal, different, inferieur, superieur, "
                 f"inferieur_egal, superieur_egal, contient, in"
             )
-
-    return df[masque].copy()
-
-
-# ── Agrégation ────────────────────────────────────────────────────────────────
+    return ("WHERE " + " AND ".join(morceaux)) if morceaux else "", params
 
 
-def _produire_agregation(
-    df: pd.DataFrame,
-    groupby: list[str],
-    colonnes: list[str],
-    trier_par: list[str],
-) -> pd.DataFrame:
-    """Longueur maximale admissible par groupe, avec vérification déterminante.
+# ── Export ────────────────────────────────────────────────────────────────────
 
-    Pour chaque groupe défini par ``groupby``, trouve la ligne avec la plus grande
-    ``longueur_m`` où ``verifie == True``. Calcule automatiquement :
-    - ``longueur_max_admissible_m`` : portée max vérifiée
-    - ``verif_determinante``        : vérification elu_*/els_* au taux le plus élevé
-    - ``taux_determinant``          : valeur de ce taux
 
-    Parameters
-    ----------
-    df:
-        DataFrame complet (filtré au préalable si nécessaire).
-    groupby:
-        Colonnes de regroupement (déclarées dans le TOML).
-    colonnes:
-        Colonnes à retenir dans la sortie (déclarées dans le TOML).
-        Liste vide = toutes les colonnes disponibles après agrégation.
-    trier_par:
-        Colonnes de tri de la sortie (déclarées dans le TOML).
-
-    Returns
-    -------
-    pd.DataFrame
-        Une ligne par groupe. Si aucune portée n'est vérifiée pour un groupe,
-        la ligne est exclue.
-    """
-    # Garder uniquement les colonnes de taux numériques (elu_*/els_* sans suffixe _combi/_val_*)
-    taux_cols: list[str] = [
-        c
-        for c in df.columns
-        if c.startswith(("elu_", "els_"))
-        and not c.endswith(("_combi", "_combo"))
-        and "_val_" not in c
-    ]
-
-    df_ok: pd.DataFrame = (
-        df[df["verifie"]].copy() if "verifie" in df.columns else df.copy()
-    )
-    # Portée admissible = dernière portée AVANT le premier échec (par config × matériau) :
-    # une portée plus longue qui repasse sous 1.0 après un échec n'est pas validée.
-    cles_cfg: list[str] = [
-        c for c in ("id_config_calcul", "id_config_materiau") if c in df.columns
-    ]
-    if "verifie" in df.columns and len(cles_cfg) == 2 and not df_ok.empty:
-        premier_echec: pd.Series = (
-            df[~df["verifie"]].groupby(cles_cfg)["longueur_m"].min().rename("_L_echec")
+def _liste_export(types: dict[str, str], colonnes: list[str]) -> str:
+    """Colonnes du SELECT d'export : noms ``*_[elu]``/``*_[els]`` et booléens en ``True``/``False``."""
+    noms = renommer_cols_elu_els(pd.DataFrame(columns=colonnes)).columns
+    parts = []
+    for c, nom in zip(colonnes, noms):
+        expr = (
+            f"CASE WHEN {_q(c)} THEN 'True' WHEN NOT {_q(c)} THEN 'False' END"
+            if types.get(c) == "BOOLEAN"
+            else _q(c)
         )
-        df_ok = df_ok.join(premier_echec, on=cles_cfg)
-        df_ok = df_ok[df_ok["_L_echec"].isna() | (df_ok["longueur_m"] < df_ok["_L_echec"])]
-        df_ok = df_ok.drop(columns="_L_echec")
-    if df_ok.empty:
-        return pd.DataFrame()
-
-    idx: pd.Series = df_ok.groupby(groupby)["longueur_m"].idxmax()
-    df_max: pd.DataFrame = df_ok.loc[idx].copy()
-
-    if taux_cols:
-        df_max["verif_determinante"] = (
-            df_max[taux_cols]
-            .idxmax(axis=1)
-            .str.replace(r"^(elu_|els_)", "", regex=True)
-        )
-        df_max["taux_determinant"] = df_max[taux_cols].max(axis=1).round(4)
-        # combo_determinante : récupérée depuis combo_global (déjà calculée par ligne)
-        if "combo_global" in df_max.columns:
-            df_max["combo_determinante"] = df_max["combo_global"]
-
-    df_max = df_max.rename(columns={"longueur_m": "longueur_max_admissible_m"})
-    df_max = df_max.reset_index(drop=True)
-
-    # Validité CSL par article : portée admissible ≤ longueur commerciale max article
-    if "longueur_max_article_m" in df_max.columns:
-        lma: pd.Series = df_max["longueur_max_article_m"]
-        lmax_adm: pd.Series = df_max["longueur_max_admissible_m"]
-        df_max["csl_valide"] = lma.isna() | (lmax_adm <= lma)
-
-    if trier_par:
-        trier_valides: list[str] = [c for c in trier_par if c in df_max.columns]
-        if trier_valides:
-            df_max = df_max.sort_values(trier_valides).reset_index(drop=True)
-
-    if colonnes:
-        cols_valides: list[str] = [c for c in colonnes if c in df_max.columns]
-        return df_max[cols_valides]
-
-    return df_max
+        parts.append(f"{expr} AS {_q(nom)}")
+    return ", ".join(parts)
 
 
-# ── Filtre brut ────────────────────────────────────────────────────────────────
+def _ecrire_csv(
+    con: duckdb.DuckDBPyConnection, requete: str, params: list, chemin: Path
+) -> int:
+    """Exécute la requête et écrit le CSV (UTF-8 avec BOM, ``;``). Retourne le nombre de lignes."""
+    tmp = chemin.with_name(chemin.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    n = con.execute(
+        f"COPY ({requete}) TO {_lit(tmp)} (FORMAT CSV, HEADER, DELIMITER ';')", params
+    ).fetchone()[0]
+    with open(chemin, "wb") as sortie, open(tmp, "rb") as source:
+        sortie.write(_BOM)
+        shutil.copyfileobj(source, sortie, 1024 * 1024)
+    tmp.unlink()
+    return int(n)
+
+
+def _lit(chemin: Path) -> str:
+    return "'" + str(chemin).replace("\\", "/").replace("'", "''") + "'"
+
+
+# ── Vues ──────────────────────────────────────────────────────────────────────
 
 
 def _produire_filtre(
-    df: pd.DataFrame,
+    con: duckdb.DuckDBPyConnection,
+    types: dict[str, str],
+    where: str,
+    params: list,
     colonnes: list[str],
     trier_par: list[str],
-    cles_groupe: list[str] | None = None,
-    limite_par_groupe: int | None = None,
-    exclure_colonnes: list[str] | None = None,
-    deduplicer: bool = False,
-) -> pd.DataFrame:
-    """Sélection de colonnes + tri, sans agrégation.
+    cles_groupe: list[str] | None,
+    limite_par_groupe: int | None,
+    exclure_colonnes: list[str] | None,
+    deduplicer: bool,
+    chemin: Path,
+) -> int:
+    """Sélection de colonnes + tri, sans agrégation."""
+    cols = [c for c in colonnes if c in types] if colonnes else list(types)
+    cols = [c for c in cols if c not in (exclure_colonnes or [])]
+    tri = [c for c in trier_par if c in cols]
+    cles = [c for c in (cles_groupe or []) if c in cols]
 
-    Parameters
-    ----------
-    df:
-        DataFrame filtré.
-    colonnes:
-        Colonnes à retenir. Liste vide = toutes les colonnes.
-    trier_par:
-        Colonnes de tri.
-    cles_groupe:
-        Colonnes définissant un groupe de « coulage » (ex. paramètres de config
-        questionnaire). Si fourni avec ``limite_par_groupe``, seuls les N premiers
-        articles par groupe (selon le tri) sont conservés.
-    limite_par_groupe:
-        Nombre maximum de lignes à retenir par groupe de coulage.
-
-    Returns
-    -------
-    pd.DataFrame
-        Sous-ensemble trié.
-    """
-    if colonnes:
-        cols_valides: list[str] = [c for c in colonnes if c in df.columns]
-        df_out: pd.DataFrame = df[cols_valides].copy()
-    else:
-        df_out = df.copy()
-
-    if exclure_colonnes:
-        df_out = df_out.drop(columns=[c for c in exclure_colonnes if c in df_out.columns])
-
+    base = f"SELECT {', '.join(map(_q, cols))} FROM abaque {where}"
     if deduplicer:
-        df_out = df_out.drop_duplicates()
+        base = f"SELECT DISTINCT * FROM ({base})"
+    ordre = f" ORDER BY {', '.join(map(_q, tri))}" if tri else ""
+    if cles and limite_par_groupe is not None:
+        # N premières lignes par groupe selon le tri, puis tri d'ensemble
+        part = ", ".join(map(_q, cles))
+        over = f"ORDER BY {', '.join(map(_q, tri))}" if tri else ""
+        base = (
+            f"SELECT * EXCLUDE (_rang) FROM (SELECT *, row_number() OVER (PARTITION BY {part} {over}) "
+            f"AS _rang FROM ({base})) WHERE _rang <= {int(limite_par_groupe)}"
+        )
+    requete = f"SELECT {_liste_export(types, cols)} FROM ({base}){ordre}"
+    return _ecrire_csv(con, requete, params, chemin)
 
-    if trier_par:
-        trier_valides: list[str] = [c for c in trier_par if c in df_out.columns]
-        if trier_valides:
-            df_out = df_out.sort_values(trier_valides)
 
-    if cles_groupe and limite_par_groupe is not None:
-        cles_valides: list[str] = [c for c in cles_groupe if c in df_out.columns]
-        if cles_valides:
-            df_out = (
-                df_out.groupby(cles_valides, sort=False)
-                .head(limite_par_groupe)
-            )
+def _produire_agregation(
+    con: duckdb.DuckDBPyConnection,
+    types: dict[str, str],
+    where: str,
+    params: list,
+    groupby: list[str],
+    colonnes: list[str],
+    trier_par: list[str],
+    chemin: Path,
+) -> int:
+    """Longueur maximale admissible par groupe, avec vérification déterminante.
 
-    return df_out.reset_index(drop=True)
+    Pour chaque groupe défini par ``groupby``, trouve la ligne avec la plus grande ``longueur_m``
+    où ``verifie`` est vrai ET qui précède le premier échec (par config × article) : une portée plus
+    longue qui repasse sous 1,0 après un échec n'est pas validée. Calcule automatiquement
+    ``verif_determinante``, ``taux_determinant`` et ``csl_valide``. Un groupe sans portée vérifiée
+    est exclu.
+    """
+    taux_cols = [
+        c for c in types
+        if c.startswith(("elu_", "els_")) and not c.endswith(("_combi", "_combo")) and "_val_" not in c
+    ]
+    cle_cfg = [c for c in ("id_config_calcul", "id_produit") if c in types]
+    echec = (
+        f"min(CASE WHEN NOT verifie THEN longueur_m END) OVER (PARTITION BY {', '.join(cle_cfg)})"
+        if "verifie" in types and len(cle_cfg) == 2
+        else "NULL"
+    )
+    ok = "verifie" if "verifie" in types else "TRUE"
+    part = ", ".join(map(_q, groupby))
+    requete = (
+        f"SELECT * EXCLUDE (_l_echec, _rang) FROM ("
+        f"SELECT *, row_number() OVER (PARTITION BY {part} ORDER BY longueur_m DESC) AS _rang FROM ("
+        f"SELECT *, {echec} AS _l_echec FROM abaque {where}"
+        f") WHERE {ok} AND (_l_echec IS NULL OR longueur_m < _l_echec)"
+        f") WHERE _rang = 1"
+    )
+    df_max: pd.DataFrame = con.execute(requete, params).df()
+    if df_max.empty:
+        return 0
+
+    if taux_cols:
+        df_max["verif_determinante"] = (
+            df_max[taux_cols].idxmax(axis=1).str.replace(r"^(elu_|els_)", "", regex=True)
+        )
+        df_max["taux_determinant"] = df_max[taux_cols].max(axis=1).round(4)
+    df_max = df_max.rename(columns={"longueur_m": "longueur_max_admissible_m"})
+    if "longueur_max_article_m" in df_max.columns:
+        lma = df_max["longueur_max_article_m"]
+        df_max["csl_valide"] = lma.isna() | (df_max["longueur_max_admissible_m"] <= lma)
+    tri = [c for c in trier_par if c in df_max.columns]
+    if tri:
+        df_max = df_max.sort_values(tri)
+    if colonnes:
+        df_max = df_max[[c for c in colonnes if c in df_max.columns]]
+    df_max = df_max.reset_index(drop=True)
+
+    renommer_cols_elu_els(df_max).to_csv(chemin, sep=";", index=False, encoding="utf-8-sig")
+    return len(df_max)
+
+
+def exporter_abaque_csv(con: duckdb.DuckDBPyConnection, chemin: Path) -> int:
+    """Exporte toute la vue ``abaque`` en CSV (colonnes ``*_[elu]``/``*_[els]``). Très volumineux."""
+    types = {r[0]: r[1] for r in con.execute("DESCRIBE abaque").fetchall()}
+    return _ecrire_csv(con, f"SELECT {_liste_export(types, list(types))} FROM abaque", [], chemin)
 
 
 # ── Point d'entrée public ─────────────────────────────────────────────────────
 
 
 def appliquer_vues_depuis_toml(
-    df_complet: pd.DataFrame,
+    con: duckdb.DuckDBPyConnection,
     chemin_toml: Path,
     chemin_sortie: Path,
 ) -> dict[str, Path]:
@@ -296,8 +264,8 @@ def appliquer_vues_depuis_toml(
 
     Parameters
     ----------
-    df_complet:
-        DataFrame complet issu de ``construire_df_complet`` (global).
+    con:
+        Connexion DuckDB portant la vue ``abaque`` (voir ``base_duck.creer_vue_abaque``).
     chemin_toml:
         Chemin vers ``configs_sortie_vect.toml``.
     chemin_sortie:
@@ -310,60 +278,44 @@ def appliquer_vues_depuis_toml(
     """
     from loguru import logger
 
-    toml_data: dict = _lire_toml(chemin_toml)
-    vues: list[dict] = toml_data.get("vue", [])
+    vues: list[dict] = _lire_toml(chemin_toml).get("vue", [])
     chemin_sortie.mkdir(parents=True, exist_ok=True)
+    types: dict[str, str] = {r[0]: r[1] for r in con.execute("DESCRIBE abaque").fetchall()}
 
     produits: dict[str, Path] = {}
-
     for vue in vues:
         nom: str = vue.get("nom", "sans_nom")
         type_vue: str = vue.get("type", "filtre")
         fichier: str = vue.get("fichier_sortie", f"{nom}.csv")
-        filtres_raw: list[dict] = vue.get("filtres", [])
-        colonnes: list[str] = vue.get("colonnes", [])
-        trier_par: list[str] = vue.get("trier_par", [])
-        cles_groupe: list[str] = vue.get("cles_groupe", [])
-        limite_par_groupe: int | None = vue.get("limite_par_groupe")
-        exclure_colonnes: list[str] = vue.get("exclure_colonnes", [])
-        deduplicer: bool = vue.get("deduplicer", False)
-
         logger.info(f"Vue '{nom}' ({type_vue}) → {fichier}")
 
-        # Filtrage commun (avant agrégation ou sélection)
-        df_filtre: pd.DataFrame = _appliquer_filtres(df_complet, filtres_raw)
-
-        if df_filtre.empty:
-            logger.warning(
-                f"  Vue '{nom}' : DataFrame vide après filtres — fichier non produit"
-            )
+        where, params = _clause_where(types, vue.get("filtres", []))
+        n_ap = con.execute(f"SELECT count(*) FROM abaque {where}", params).fetchone()[0]
+        if n_ap == 0:
+            logger.warning(f"  Vue '{nom}' : aucune ligne après filtres — fichier non produit")
             continue
 
+        chemin_csv: Path = chemin_sortie / fichier
         if type_vue == "agregation":
             groupby: list[str] = vue.get("groupby", [])
             if not groupby:
                 raise ValueError(
-                    f"Vue '{nom}' de type 'agregation' : "
-                    f"le champ 'groupby' est obligatoire dans le TOML."
+                    f"Vue '{nom}' de type 'agregation' : le champ 'groupby' est obligatoire dans le TOML."
                 )
-            df_vue: pd.DataFrame = _produire_agregation(
-                df_filtre, groupby, colonnes, trier_par
+            n = _produire_agregation(
+                con, types, where, params, groupby, vue.get("colonnes", []),
+                vue.get("trier_par", []), chemin_csv,
             )
-
         elif type_vue == "filtre":
-            df_vue = _produire_filtre(
-                df_filtre, colonnes, trier_par, cles_groupe, limite_par_groupe,
-                exclure_colonnes, deduplicer,
+            n = _produire_filtre(
+                con, types, where, params, vue.get("colonnes", []), vue.get("trier_par", []),
+                vue.get("cles_groupe", []), vue.get("limite_par_groupe"),
+                vue.get("exclure_colonnes", []), vue.get("deduplicer", False), chemin_csv,
             )
-
         else:
-            raise ValueError(
-                f"Type de vue inconnu : '{type_vue}'. Disponibles : agregation, filtre"
-            )
+            raise ValueError(f"Type de vue inconnu : '{type_vue}'. Disponibles : agregation, filtre")
 
-        chemin_csv: Path = chemin_sortie / fichier
-        renommer_cols_elu_els(df_vue).to_csv(chemin_csv, sep=";", index=False, encoding="utf-8-sig")
-        logger.info(f"  → {len(df_vue)} lignes écrites dans {chemin_csv}")
+        logger.info(f"  → {n} lignes écrites dans {chemin_csv}")
         produits[nom] = chemin_csv
 
     return produits

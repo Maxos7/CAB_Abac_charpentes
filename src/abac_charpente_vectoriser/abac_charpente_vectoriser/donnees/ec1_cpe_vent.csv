@@ -1,7 +1,10 @@
 # Coefficient de pression extérieure c_pe — EN 1991-1-4 + Annexe Nationale France
-# Simplification AN France : c_pe global par type de toiture (valeur de pression maximale)
-# En pratique : c_pe = 0.8 (pression) retenu pour le calcul des poutres (côté conservateur)
-type_toiture;c_pe;commentaire
-1_pan;0.80;Toiture 1 pan — AN France simplification (pression)
-2_pans;0.80;Toiture 2 pans — AN France simplification (pression)
-terrasse;0.80;Toiture terrasse — AN France simplification (pression)
+# Valeurs globales simplifiées par type de toiture (surcharge possible dans le TOML :
+# c_pe_pression, c_pe_depression). Le vent agit PERPENDICULAIREMENT au rampant.
+# c_pe       : pression (+), valeur retenue 0,8
+# c_pe_depression : succion (soulèvement), en valeur absolue — valeur simplifiée A VALIDER
+#                  (EN 1991-1-4 Tab. 7.4a : zones courantes H/I d'environ 0,3 à 0,6 ; zones F/G plus fortes)
+type_toiture;c_pe;c_pe_depression;commentaire
+1_pan;0.80;0.60;Toiture 1 pan
+2_pans;0.80;0.60;Toiture 2 pans
+terrasse;0.80;0.60;Toiture terrasse

@@ -11,7 +11,7 @@ un traitement séparé pour les vérifications ELS second-œuvre et futures vér
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,11 @@ class CombinaisonEC0Vect:
         ELU : 1.5. ELS : 1.0 (CAR) ou 0.0 (QPERM).
     gamma_Q_accomp:
         Coefficient de pondération sur les charges variables d'accompagnement.
-        ELU : 1.5 × ψ₀. ELS : ψ₁ (FREQ) ou ψ₂ (QPERM).
+        Multiplicateur de Σ psi_accomp[k] × charge_k : 1.5 (ELU) ou 1.0 (ELS).
+    psi_accomp:
+        ψ de chaque charge d'accompagnement active : ψ₀ (ELU, CAR), ψ₂ (FREQ, QPERM).
+    sens_vent:
+        +1 : vent en pression ; -1 : vent en soulèvement (combinaison G favorable).
     type_charge_principale:
         Identifiant de la charge variable principale dans cette combinaison
         ("Q", "S", "W" — détermine quelle charge porte gamma_Q1).
@@ -60,3 +64,5 @@ class CombinaisonEC0Vect:
 
     type_charge_principale: str  # "Q" | "S" | "W"
     duree_charge: str
+    psi_accomp: dict[str, float] = field(default_factory=dict)
+    sens_vent: int = 1  # +1 pression, -1 soulèvement (G favorable)

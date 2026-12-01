@@ -1,6 +1,8 @@
 @echo off
 cd /d "%~dp0"
 echo Vidange des resultats...
+if exist "resultats\abaque.duckdb" del /q "resultats\abaque.duckdb"
+if exist "resultats\abaque.duckdb.wal" del /q "resultats\abaque.duckdb.wal"
 if exist "resultats\abaque_complet_global.csv" del /q "resultats\abaque_complet_global.csv"
 if exist "resultats\abaque_questionnaire.csv" del /q "resultats\abaque_questionnaire.csv"
 if exist "resultats\verification_calcul.csv" del /q "resultats\verification_calcul.csv"

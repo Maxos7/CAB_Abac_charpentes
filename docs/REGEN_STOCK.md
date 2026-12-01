@@ -106,7 +106,7 @@ Codes de sortie : 0 succès, 1 configuration invalide, 2 colonnes manquantes dan
 
 - Les catégories de structure et les règles de classe estimée dépendent du contenu du libellé ; un changement de rédaction des libellés SAPEG peut les mettre en défaut. Le bilan d'exécution doit être relu.
 - `id_config_materiau` est un hash tronqué à 8 caractères hexadécimaux (pas de détection de collision).
-- Aucun test automatisé n'existe encore sur le chargeur.
+- Tests : `uv run pytest tests/test_regen_stock.py` (CSV synthétique, une ligne par cas métier). Écritures atomiques (fichiers .tmp puis remplacement). Les exclusions de périmètre (branche, unité, type) ne comptent pas dans `rejet_total_max_pct`.
 - `abac-vect` sans `--stock` régénère le stock avec les mêmes réglages que la commande `sapeg-regen-stock` (`configs_regen.toml`, option `--toml-regen`) : le stock est identique quel que soit le point d'entrée.
 - Le moteur de calcul (`abac-vect`) ne lit que le stock du profil bois ; il recalcule son propre identifiant de matériau (classe + section) et ne lit ni `classe_estimee` ni `essence` du regen : à traiter côté moteur.
 - La détection de catégories candidates n'existe que pour le profil bois (elle repose sur des indices propres au bois).

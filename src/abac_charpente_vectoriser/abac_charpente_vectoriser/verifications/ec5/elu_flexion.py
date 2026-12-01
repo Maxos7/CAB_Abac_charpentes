@@ -72,7 +72,8 @@ class FlexionAxeFort(VerificationELU):
         """
         # M en kN·m → σ en MPa : (kN·m) / (cm³) × 1e3 = MPa
         W_y: np.ndarray = espace.W_y_cm3_arr[np.newaxis, np.newaxis, :]  # (1, 1, n_M)
-        sigma_m_y: np.ndarray = espace.M_d_kNm / W_y * 1e3  # (n_L, n_C, n_M) [MPa]
+        M_y: np.ndarray = espace.M_y_kNm if espace.M_y_kNm is not None else espace.M_d_kNm
+        sigma_m_y: np.ndarray = M_y / W_y * 1e3  # (n_L, n_C, n_M) [MPa]
 
         k_crit: np.ndarray = espace.k_crit_LM[:, np.newaxis, :]  # (n_L, 1, n_M)
         f_m_d: np.ndarray = espace.f_m_d_CM[np.newaxis, :, :]  # (1, n_C, n_M)
