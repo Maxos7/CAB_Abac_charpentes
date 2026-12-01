@@ -1,2 +1,0 @@
-- [Audit fiabilité 2026-11-30](audit-fiabilite-2026-11-30.md) — audit + corrections faites (commit 445339d) + état de reprise et reste à faire
-- [Audit regen stock 2026-11-30](audit-regen-stock-2026-11-30.md) — KeyError Famille, faux positifs classe D, dims libellé≠colonnes
