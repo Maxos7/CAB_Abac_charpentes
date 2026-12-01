@@ -19,7 +19,7 @@ Vue ``abaque``
 --------------
 Reconstitue l'ancien tableau « une ligne par article × longueur » (mêmes noms de colonnes), avec :
 ``longueur_max_article_m``, le marquage ``longueur_dépassée`` (article plus court que portée + marge
-d'appui) et ``indice_de_classement``.
+d'appui) et ``indice_de_classement`` (coût relatif estimé : volume × coefficient de classe).
 Les vues de sortie (``configs_sortie_vect.toml``) interrogent cette vue.
 
 Exemple (lecture seule, après un calcul) :
@@ -186,10 +186,8 @@ def _colonnes(con: duckdb.DuckDBPyConnection, table: str) -> list[str]:
 def creer_vue_abaque(con: duckdb.DuckDBPyConnection, config_indice: dict | None = None) -> list[str]:
     """(Re)crée la vue ``abaque`` ; ``config_indice`` = bloc ``[indice_de_classement]`` du TOML de sortie.
 
-    ``indice_de_classement`` (composite [0 ; 1], faible = article le plus adapté) combine, normalisés
-    min-max sur toutes les lignes de la vue puis pondérés : la finesse de section (b × h), la proximité
-    entre portée et longueur commerciale, le rang de la classe de résistance. Absent si ``actif = false``
-    ou si la config est ``None``.
+    ``indice_de_classement`` = coût relatif estimé de l'article (faible = plus économique), voir
+    ``_expression_indice``. Absent si ``actif = false`` ou si la config est ``None``.
 
     Retourne la liste des colonnes de la vue.
     """
@@ -230,39 +228,17 @@ def creer_vue_abaque(con: duckdb.DuckDBPyConnection, config_indice: dict | None 
 
 
 def _expression_indice(con, config: dict | None, jointures: str) -> str:
-    """Expression SQL de l'indice de classement ('' si désactivé)."""
+    """Expression SQL du score économique ('' si désactivé).
+
+    Coût relatif estimé (sans tarif réel) = volume de l'article acheté (b × h × longueur commerciale, en m³)
+    × coefficient de la classe de résistance (``coefficient_classe``, 1.0 si classe absente).
+    """
     if not config or not config.get("actif", True):
         return ""
-    p_sec = float(config.get("poids_section", 1.0))
-    p_lon = float(config.get("poids_longueur", 1.0))
-    p_cla = float(config.get("poids_classe", 1.0))
-    ordre: list[str] = list(config.get("ordre_classes_resistance", []))
-
-    rang = "0"
-    if ordre:
-        quand = " ".join(f"WHEN {_lit(c)} THEN {i}" for i, c in enumerate(ordre))
-        rang = f"(CASE s.classe_resistance {quand} ELSE {len(ordre)} END)"
-    d0 = "GREATEST(a.longueur_max_article_m - r.longueur_m, 0)"
-    b = con.execute(
-        f"SELECT min(s.b_mm * s.h_mm), max(s.b_mm * s.h_mm), min({d0}), max({d0}), "
-        f"min({rang}), max({rang}) {jointures}"
-    ).fetchone()
-    if b is None or b[0] is None:
-        return ""
-    aire_mn, aire_mx, d_mn, d_mx, r_mn, r_mx = b
-
-    def norm(expr: str, mn: float, mx: float) -> str:
-        return f"(CASE WHEN {mx} > {mn} THEN ({expr} - {mn}) / ({mx} - {mn}) ELSE 0 END)"
-
-    parts: list[tuple[str, float]] = []
-    if p_sec > 0:
-        parts.append((norm("(s.b_mm * s.h_mm)", float(aire_mn), float(aire_mx)), p_sec))
-    if p_lon > 0 and d_mx is not None:  # au moins une longueur commerciale connue
-        delta = f"COALESCE({d0}, {float(d_mx)})"  # longueur inconnue → pire valeur observée
-        parts.append((norm(delta, float(d_mn), float(d_mx)), p_lon))
-    if p_cla > 0 and ordre:
-        parts.append((norm(rang, float(r_mn), float(r_mx)), p_cla))
-    if not parts:
-        return "0.0"
-    total = sum(w for _, w in parts)
-    return "ROUND(" + " + ".join(f"{w / total!r} * {e}" for e, w in parts) + ", 4)"
+    coefs: dict[str, float] = dict(config.get("coefficient_classe", {}))
+    coef = "1.0"
+    if coefs:
+        quand = " ".join(f"WHEN {_lit(c)} THEN {float(v)!r}" for c, v in coefs.items())
+        coef = f"(CASE s.classe_resistance {quand} ELSE 1.0 END)"
+    volume = "(s.b_mm * s.h_mm * COALESCE(a.longueur_max_article_m, r.longueur_m) / 1e6)"
+    return f"ROUND({volume} * {coef}, 4)"

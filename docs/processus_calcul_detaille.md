@@ -173,8 +173,9 @@ Limites (`donnees/limites_fleche_ec5.csv`, source MD Bat / CODIFAB 1951, surchar
 - **Longueur commerciale** (vue `abaque`) : un article est refusé (`verifie = False`, `verifie_raison = longueur_dépassée`) si
   `longueur_m + marge > longueur_max_article_m`. La marge vaut `2 × longueur_appui_mm` par défaut (`marge_longueur_article_mm`) :
   l'article doit couvrir la portée **et** les appuis, quelle que soit la façon dont l'utilisateur lit « portée entre appuis ».
-- **Indice de classement** `[0 ; 1]` (faible = article le plus adapté) : finesse de section (b·h), proximité entre portée et longueur
-  de l'article, rang de la classe de résistance ; chaque critère normalisé min-max puis pondéré (`[indice_de_classement]`).
+- **Indice de classement** = coût relatif estimé (faible = plus économique ; pas de tarif réel) : volume de l'article acheté
+  (b·h·longueur commerciale, m³) × coefficient de classe (`[indice_de_classement.coefficient_classe]`). La vue `questionnaire`
+  n'en garde que les N meilleurs (`limite_par_groupe`, 10) par combinaison de réponses.
 
 ---
 

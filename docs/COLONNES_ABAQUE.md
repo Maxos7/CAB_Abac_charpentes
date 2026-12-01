@@ -53,7 +53,7 @@ L'extension « DuckDB » de VSCodium sait attacher le fichier ; exécuter chaque
 | `taux_global` | `max` de tous les taux ELU et ELS |
 | `verifie_raison` | Vérification qui produit `taux_global` ; ou `longueur_dépassée` si l'article est trop court |
 | `verifie` | `True` si `taux_global ≤ 1,0` **et** article assez long : `longueur_m + marge_longueur_article_m ≤ longueur_max_article_m` |
-| `indice_de_classement` | `[0 ; 1]`, faible = article le plus adapté (finesse de section, proximité de longueur, classe). Absent si `actif = false` |
+| `indice_de_classement` | coût relatif estimé = volume de l'article (m³) × coefficient de classe ; faible = plus économique, ce n'est pas un prix. Absent si `actif = false` |
 
 ---
 

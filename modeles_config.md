@@ -481,8 +481,14 @@ Le calcul écrit toutes ses données dans `resultats/abaque.duckdb`. Chaque `[[v
 
 ### `[indice_de_classement]`
 
+Score économique (colonne `indice_de_classement`, faible = plus économique) : volume de l'article acheté (b × h × longueur commerciale, m³) × coefficient de classe. Estimation relative, pas un prix.
+
 | Paramètre | Type | Obligatoire | Défaut | Notes |
 |-----------|------|:-----------:|--------|-------|
+| `actif` | bool | Non | `true` | `false` supprime la colonne `indice_de_classement` de la vue et des exports |
+| `coefficient_classe` | table | Non | — | `{classe = coef}` ; C24 = 1.0 en référence ; classe absente = 1.0 |
+
+-----------|------|:-----------:|--------|-------|
 | `actif` | bool | Non | `true` | `false` supprime la colonne `indice_de_classement` de la vue et des exports |
 | `poids_section` | float | Non | `1.0` | Critère section fine (b×h minimal) — `0` désactive |
 | `poids_longueur` | float | Non | `1.0` | Critère longueur proche (L_max_article − L_m minimal) — `0` désactive |
@@ -534,15 +540,12 @@ Le calcul écrit toutes ses données dans `resultats/abaque.duckdb`. Chaque `[[v
 
 ```toml
 [indice_de_classement]
-actif           = true
-poids_section   = 1.0
-poids_longueur  = 1.0
-poids_classe    = 1.0
+actif = true
 
-ordre_classes_resistance = [
-    "C18", "C24", "C27", "C30", "C35", "C40",
-    "GL24h", "GL24c", "GL28h", "GL28c", "GL32h", "GL32c"
-]
+[indice_de_classement.coefficient_classe]
+C18 = 0.9
+C24 = 1.0
+GL24h = 1.3
 ```
 
 ### Vue `filtre`
@@ -555,8 +558,8 @@ fichier_sortie = "abaque_ma_vue.csv"
 type           = "filtre"
 colonnes       = ["col1", "col2"]
 trier_par      = ["col1"]
-# cles_groupe       = ["col1", "col2"]   # limite par groupe
-# limite_par_groupe = 10
+cles_groupe       = ["col1", "col2"]   # groupe = une combinaison de réponses
+limite_par_groupe = 10                 # N meilleurs selon trier_par (mettre le score après les clés)
 
   [[vue.filtres]]
   champ     = "verifie"

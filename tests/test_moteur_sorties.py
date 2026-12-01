@@ -37,7 +37,9 @@ q_k_kNm2 = 1.5
 
 SORTIE = """[indice_de_classement]
 actif = true
-ordre_classes_resistance = ["C18", "C24"]
+[indice_de_classement.coefficient_classe]
+C18 = 1.0
+C24 = 1.0
 
 [[vue]]
 nom = "questionnaire"
@@ -59,6 +61,18 @@ type = "agregation"
 groupby = ["id_produit", "g_k_kNm2"]
 colonnes = ["id_produit", "g_k_kNm2", "longueur_max_admissible_m", "csl_valide"]
 trier_par = ["id_produit", "g_k_kNm2"]
+
+[[vue]]
+nom = "top2"
+type = "filtre"
+colonnes = ["id_produit", "g_k_kNm2", "longueur_m", "indice_de_classement"]
+cles_groupe = ["g_k_kNm2", "longueur_m"]
+limite_par_groupe = 2
+trier_par = ["g_k_kNm2", "longueur_m", "indice_de_classement", "id_produit"]
+  [[vue.filtres]]
+  champ = "verifie"
+  operateur = "egal"
+  valeur = "True"
 
 [[vue]]
 nom = "sans csv"
@@ -131,12 +145,27 @@ def test_longueur_depassee_par_article(df):
     assert (a2["verifie_raison"] != "longueur_dépassée").all()
 
 
-def test_indice_de_classement_borne(df):
-    assert df["indice_de_classement"].between(0, 1).all()
-    # section la plus fine (63x175) mieux classée que la plus grosse (75x200), à longueur égale
+def test_indice_de_classement_cout(df):
+    assert (df["indice_de_classement"] > 0).all()
+    # section la plus fine (63x175) moins chère que la plus grosse (75x200), à longueur égale
     a2 = df[(df.id_produit.astype(str) == "A2") & (df.longueur_m == 2.0)]["indice_de_classement"].min()
     a3 = df[(df.id_produit.astype(str) == "A3") & (df.longueur_m == 2.0)]["indice_de_classement"].min()
     assert a2 < a3
+
+
+def test_vue_limite_par_groupe_meilleurs_scores(sortie, df):
+    con = duckdb.connect(str(sortie / "out" / "abaque.duckdb"), read_only=True)
+    try:
+        top = con.execute("SELECT * FROM vue_top2").df()
+    finally:
+        con.close()
+    assert top.groupby(["g_k_kNm2", "longueur_m"]).size().max() <= 2
+    # les 2 retenus par groupe sont bien les 2 scores les plus bas parmi les articles vérifiés
+    ok = df[df["verifie"]]
+    for (g, longueur), grp in ok.groupby(["g_k_kNm2", "longueur_m"]):
+        attendu = sorted(grp["indice_de_classement"])[:2]
+        recu = sorted(top[(top.g_k_kNm2 == g) & (top.longueur_m == longueur)]["indice_de_classement"])
+        assert recu == attendu
 
 
 def test_vue_filtre_csv(sortie):

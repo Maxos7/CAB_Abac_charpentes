@@ -93,7 +93,7 @@ Données pour comparaison questionaire :
 |---|---|---|---|---|---|
 |panne|40|96.51|1.2|10.5|Epicea|
 
-Données complementaire exatraite à afficher dans l'e-mail : -> { Liste 10 article }
+Données complementaire exatraite à afficher dans l'e-mail : -> { Liste 10 article } : au plus 10 articles valides par réponse (`limite_par_groupe`, réglable), classés par coût relatif estimé croissant (`indice_de_classement` = volume × coefficient de classe, sans tarif réel) ; aucun article valide = aucune ligne = e-mail d'échec.
 
 |Code Sapeg| Indice de classement (à ne pas afficher)|Base (mm)|Hauteur (mm)|Longeur_article (m)|Classe de resistance|Commentaire|
 |---|---|---|---|---|---|---|
