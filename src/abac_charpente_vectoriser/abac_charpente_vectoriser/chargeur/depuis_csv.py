@@ -50,18 +50,17 @@ def _k_cr() -> float:
     return float(df.set_index("parametre").loc["k_cr", "valeur"])
 
 
-def charger_depuis_csv(
-    chemin_stock: Path,
-    separateur: str = ";",
+def charger_depuis_dataframe(
+    df: pd.DataFrame,
     mappage_colonnes: dict[str, str] | None = None,
     filtrage_colonne: str | None = None,
     filtrage_valeur: str | None = None,
     section_colonne_forme: str | None = None,
     section_colonne_diametre: str | None = None,
 ) -> list[ConfigMatériauVect]:
-    """Charge une liste de configurations matériau depuis un CSV stock.
+    """Charge une liste de configurations matériau depuis un DataFrame stock.
 
-    Le CSV stock doit contenir au minimum (noms internes, ou équivalents via
+    Le DataFrame (table du regen ou CSV lu) doit contenir au minimum (noms internes, ou équivalents via
     ``mappage_colonnes``) :
 
     - ``b_mm``              : largeur de la section en mm
@@ -88,10 +87,8 @@ def charger_depuis_csv(
 
     Parameters
     ----------
-    chemin_stock:
-        Chemin vers le fichier CSV stock.
-    separateur:
-        Séparateur de colonnes (défaut ``";"``).
+    df:
+        Stock (une ligne par article). Il n'est pas modifié.
     mappage_colonnes:
         ``{nom_interne: nom_dans_csv}`` — issu de ``[mappage_colonnes]``.
     filtrage_colonne:
@@ -114,9 +111,7 @@ def charger_depuis_csv(
     ValueError
         Si une classe de résistance du CSV n'est pas dans la table normative.
     """
-    df: pd.DataFrame = pd.read_csv(
-        chemin_stock, sep=separateur, comment="#", low_memory=False
-    )
+    df = df.copy()
 
     # ── 1. Renommage selon mappage (noms CSV → noms internes) ─────────────────
     if mappage_colonnes:
@@ -272,3 +267,13 @@ def charger_depuis_csv(
         )
         for row in df.itertuples(index=False)
     ]
+
+
+def charger_depuis_csv(
+    chemin_stock: Path,
+    separateur: str = ";",
+    **kwargs,
+) -> list[ConfigMatériauVect]:
+    """Charge les matériaux depuis un fichier CSV stock (mêmes options que ``charger_depuis_dataframe``)."""
+    df: pd.DataFrame = pd.read_csv(chemin_stock, sep=separateur, comment="#", low_memory=False)
+    return charger_depuis_dataframe(df, **kwargs)

@@ -36,6 +36,7 @@ ordre_classes_resistance = ["C18", "C24"]
 
 [[vue]]
 nom = "questionnaire"
+csv = true
 fichier_sortie = "q.csv"
 type = "filtre"
 colonnes = ["id_produit", "g_k_kNm2", "longueur_m", "classe_estimee", "verifie", "indice_de_classement"]
@@ -47,11 +48,19 @@ trier_par = ["indice_de_classement", "id_produit", "g_k_kNm2", "longueur_m"]
 
 [[vue]]
 nom = "agregat"
+csv = true
 fichier_sortie = "a.csv"
 type = "agregation"
 groupby = ["id_produit", "g_k_kNm2"]
 colonnes = ["id_produit", "g_k_kNm2", "longueur_max_admissible_m", "csl_valide"]
 trier_par = ["id_produit", "g_k_kNm2"]
+
+[[vue]]
+nom = "sans csv"
+fichier_sortie = "interdit.csv"
+type = "filtre"
+colonnes = ["id_produit", "longueur_m", "verifie"]
+trier_par = ["id_produit", "longueur_m"]
 """
 
 
@@ -144,3 +153,39 @@ def test_vues_seulement_sans_recalcul(sortie):
     (sortie / "out" / "q.csv").unlink()
     regenerer_vues(sortie / "out" / "abaque.duckdb", sortie / "sortie.toml", sortie / "out")
     assert (sortie / "out" / "q.csv").exists()
+
+
+def test_marge_d_appui_sur_la_longueur_de_l_article(df):
+    """A1 mesure 3,0 m : portée 3,0 m + 2 appuis de 50 mm = 3,1 m > 3,0 → refusé ; portée 2,0 m → accepté."""
+    a1 = df[df.id_produit.astype(str) == "A1"]
+    assert (a1[a1.longueur_m == 3.0]["verifie_raison"] == "longueur_dépassée").all()
+    assert (a1[a1.longueur_m == 2.0]["verifie_raison"] != "longueur_dépassée").all()
+    assert (df["marge_longueur_article_m"] == 0.1).all()
+
+
+def test_seul_le_csv_demande_est_ecrit(sortie):
+    """csv = true : seulement le questionnaire et l'agrégat ; la vue « sans csv » n'écrit rien."""
+    csv = sorted(f.name for f in (sortie / "out").glob("*.csv"))
+    assert csv == ["a.csv", "q.csv"]
+    assert not (sortie / "out" / "interdit.csv").exists()
+
+
+def test_vues_persistantes_dans_la_base(sortie):
+    """Chaque vue du TOML est enregistrée dans la base (vue_<nom>) et se lit sans relancer le calcul."""
+    con = duckdb.connect(str(sortie / "out" / "abaque.duckdb"), read_only=True)
+    try:
+        assert con.execute("SELECT count(*) FROM vue_sans_csv").fetchone()[0] == 18
+        assert con.execute("SELECT count(*) FROM vue_questionnaire").fetchone()[0] > 0
+        assert con.execute("SELECT count(*) FROM vue_agregat").fetchone()[0] == 6
+    finally:
+        con.close()
+
+
+def test_stock_et_origine_copies_dans_la_base(sortie):
+    """La base d'abaque garde le stock utilisé et son origine (traçabilité, base autonome)."""
+    con = duckdb.connect(str(sortie / "out" / "abaque.duckdb"), read_only=True)
+    try:
+        assert con.execute("SELECT count(*) FROM stock_source").fetchone()[0] == 3
+        assert con.execute("SELECT source FROM stock_source_origine").fetchone()[0] == "csv"
+    finally:
+        con.close()

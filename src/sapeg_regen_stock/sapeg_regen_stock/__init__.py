@@ -1,7 +1,8 @@
 """API publique du paquet sapeg_regen_stock.
 
 Exports principaux :
-    run()                  : pipeline complet
+    run()                  : pipeline complet (écrit dans la base DuckDB)
+    lire_table()           : lit une table du regen (ex. le stock filtré) dans la base
     charger_reglages()     : lecture + validation stricte des TOML (réglages par défaut + configs)
     Reglages / ConfigError : réglages validés / erreur de configuration
     detecter_fichier_stock : détection auto du CSV stock le plus récent
@@ -15,6 +16,7 @@ IMPORTANT : ce paquet n'importe PAS abac_charpente_vectoriser (Constitution IV �
 __version__ = "0.1.0"
 
 from sapeg_regen_stock.chargeur import detecter_fichier_stock
+from sapeg_regen_stock.depot import BaseVerrouillee, Depot, lire_table, table_article, vue_filtre, vue_filtre_exclus
 from sapeg_regen_stock.filtres import (
     ConfigFiltre,
     ProduitExclu,
@@ -29,6 +31,12 @@ from sapeg_regen_stock.reglages import ConfigError, Profil, Reglages, charger_re
 
 __all__ = [
     "run",
+    "lire_table",
+    "Depot",
+    "BaseVerrouillee",
+    "table_article",
+    "vue_filtre",
+    "vue_filtre_exclus",
     "charger_reglages",
     "Reglages",
     "ConfigError",

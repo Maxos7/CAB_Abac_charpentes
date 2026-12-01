@@ -1,4 +1,8 @@
-# Intercalage du logicielle dans la structure informatique actuel
+# Questionnaire adhérents et architecture informatique
+
+> Schémas d'ensemble : intégration du logiciel dans le système d'information, fonctionnement du système d'abaque, format des données de sortie et flux du questionnaire Typeform. Référence du questionnaire en ligne : `Etat du questionnaire_2026-11-30.docx`.
+
+## Intercalage du logiciel dans la structure informatique
 
 ````mermaid
 ---
@@ -34,7 +38,7 @@ end
 
 
 
-# Fonctionnement Systéme d'Abaque
+## Fonctionnement du système d'abaque
 
 ````mermaid
 ---
@@ -74,12 +78,13 @@ Abac_view--->|Generation|abac[Feuille graphique pour le BE
 .pdf]@{shape: doc}
 ````
 
-# Logiciel de calcul de portée
-## Info d'entrée
+## Logiciel de calcul de portée
+
+### Informations d'entrée
 
 Voir le README du projet
 
-## Info de sortie (pour questionaire)
+### Informations de sortie (pour le questionnaire)
 Donnée a extraire du logicielle de calcul de portée sous format .csv (les deux tableau suivant en forme 1 seul).
 
 Données pour comparaison questionaire :
@@ -94,11 +99,11 @@ Données complementaire exatraite à afficher dans l'e-mail : -> { Liste 10 arti
 |---|---|---|---|---|---|---|
 |100300|1.05|45|120|13000|GL24h|texte..........|
 
-# Questionaire
-## Diagrame du questionaire sur Type Forme :
+## Flux du questionnaire Typeform
+
 ````mermaid
 ---
-title : Flow questionaire Type Forms
+title : Flow questionnaire Type Forms
 ---
 flowchart TB
 Start ---> Type_poutre
@@ -109,7 +114,7 @@ Type_poutre{Type de poutre ?}
 subgraph panne [Pannes]
     direction TB
 Usage1[Usage: 
-= Toiture Inaccesible - valeur par defaux]
+= Toiture Inaccessible - valeur par défaut]
 
 Usage1 --->  Pente{{Pente:
     -4°
@@ -119,25 +124,25 @@ Usage1 --->  Pente{{Pente:
     -40°
     -45°}}
 Pente --->Couverture{{ Couverture :
-    - Ardoise naturelles -> 25
+    - Ardoises naturelles -> 25
     - Tuiles -> 45
     - Zinc -> 6 
     - Bac acier -> 8
     - Bac acier isolé -> 12}}
 Couverture --> SupportC{{Support de couverture :
-    - Volige résineux ép. 18mm -> 12
-    - Volige résineux ép. 15mm -> 10
+    - Volige résineuse ép. 18mm -> 12
+    - Volige résineuse ép. 15mm -> 10
     - Liteaux résineux -> 4
     - Panneaux OSB 18mm -> 12
     - Vide -> 0}}
 SupportC ---> Couche_p1{{Couche 1 :
-    - Chevrons courant 4*6 -> 2.8
+    - Chevrons courants 4*6 -> 2.8
+    - Autre -> 0
     - Vide -> 0}}
 Couche_p1 ---> Couche_p2{{Couche 2:
     - Laine de verre ép 200mm -> 3.45
     - Laine de verre ép 300mm -> 5
-    - Laine de roche ép _ -> 
-    - Laine de bois ép _ -> 
+    - Autre -> 0
     - Vide -> 0}}
 end
 
@@ -147,24 +152,24 @@ Usage2{{Usage :
     - Habitation
     - Autre}}
 
-Usage2 ---> Plancher{{ Palancher :
-    -  -> }}
+Usage2 ---> Plancher{{ Plancher :
+    - Parquet Stratifier -> 12
+    - Carrelage -> 25
+    - Autre -> 0}}
 Plancher --> SupportP{{Support de plancher :
-    - Lambris résineux ép.  -> 
     - Dalle OSB 22mm -> 
-    - Vide -> 0}}
+    - Autre -> 0}}
 SupportP ---> Couche_s1{{Couche :
     - Laine de verre ép 200mm -> 3.45
     - Laine de verre ép 300mm -> 5
-    - Laine de roche ép _ -> 
-    - Laine de bois ép _ -> 
+    - Autre -> 0
     - Vide -> 0}}
 end
 
 panne ---> Finition
 solive ---> Finition
 Finition{{Finition :
-    - Palaco platre Ba13 -> 17
+    - Placo plâtre Ba13 -> 17
     -Lambris -> 8}}
 Finition  ---> A@{ shape: subproc, label: "Somme des valeurs de charge + ajout de 5daN de marge"} ---> Entraxe
 Entraxe{{Entraxe :
@@ -172,18 +177,18 @@ Entraxe{{Entraxe :
     -1.7}}
 Entraxe ---> Portée(Portée -> valeur libre de 2 à 10 m)
 Portée ---> Essence{{Essence :
-    - Epicea
+    - Épicéa
     - Douglas
-    - Chene}}
+    - Chêne}}
 Essence ---> End
 ````
 
-# Boite d'envoi
-## Réponce à l'aderent :
+## Boîte d'envoi
+### Réponse à l'adhérent
 
 Réponce par e-mail via la boite "etudes.chapente@cab56.com"
 
-### Réuissite
+#### Réussite
 
 ````
 De : etudes.chapente@cab56.com
@@ -211,7 +216,7 @@ Cordialement,
 L'équipe du bureau d'étude charpente,
 ````
 
-### Echeque
+#### Échec
 
 ````
 De : etudes.chapente@cab56.com

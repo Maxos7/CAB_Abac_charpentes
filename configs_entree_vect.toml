@@ -1,11 +1,12 @@
-# configs_entree_vect.toml — Ingestion CSV stock pour le calcul
+# configs_entree_vect.toml — Ingestion du stock pour le calcul (vue vue_<filtre> du regen, ou CSV via --stock)
 # Référence complète : modeles_config.md
 # CLI : uv run abac-vect --toml-calcul configs_calcul_vect.toml --toml-entree configs_entree_vect.toml
 
-[filtrage]
-# Appliqué après mappage_colonnes. Repli : lignes avec classe_resistance non nulle.
-colonne = "statut_filtre"
-valeur  = "retenu"
+# [filtrage]
+# Inutile avec le regen : la vue vue_<filtre> ne contient que les articles retenus. À n'utiliser que pour un CSV
+# fourni avec --stock et contenant une colonne de statut. Repli : lignes avec classe_resistance non nulle.
+# colonne = "statut_filtre"
+# valeur  = "retenu"
 
 [section]
 # Valeurs valides : "rectangle" (défaut) | "rond" | "custom"
@@ -13,13 +14,12 @@ colonne_forme    = "forme_section"
 colonne_diametre = "d_mm"
 
 [mappage_colonnes]
-# Colonnes de stock_charpente.csv (généré par sapeg_regen_stock)
+# Colonnes de la vue vue_charpente (générée par sapeg_regen_stock)
 b_mm              = "b_mm"
 h_mm              = "h_mm"
 classe_resistance = "classe_resistance"
 id_produit        = "id_produit"
 libelle           = "libelle"
-statut_filtre     = "statut_filtre"
 L_max_m           = "L_max_m"
 classe_estimee    = "classe_estimee"   # True = classe de résistance non écrite sur l'article (estimée)
 # statut_ingestion = "statut_ingestion"   # absent de stock_charpente.csv

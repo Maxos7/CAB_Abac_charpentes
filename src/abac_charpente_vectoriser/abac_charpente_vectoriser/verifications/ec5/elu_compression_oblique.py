@@ -3,15 +3,16 @@ verifications.ec5.elu_compression_oblique
 ==========================================
 Vérification ELU de compression oblique (formule de Hankinson) — EC5 §6.2.2.
 
-La résistance à la compression sous un angle α par rapport au fil est donnée
-par la formule de Hankinson :
+La résistance à la compression sous un angle θ par rapport au fil est donnée
+par la formule de Hankinson (EC5 6.16) :
 
-    f_c,α,d = f_c,0,d / ( f_c,0,d / (k_c,90 × f_c,90,d) × sin²α + cos²α )
+    f_c,θ,d = f_c,0,d / ( f_c,0,d / (k_c,90 × f_c,90,d) × sin²θ + cos²θ )
 
 Cas d'application typique : pied de chevron ou d'arbalétrier posé sur une
-sablière ou une panne faîtière. L'angle α est la pente du rampant (pente_rad),
-correspondant à l'angle entre la direction de la force de réaction (verticale)
-et le fil du bois (direction du rampant).
+sablière ou une panne faîtière. Le fil suit le rampant (pente α par rapport à l'horizontale)
+et la réaction d'appui est verticale : l'angle θ entre la force et le fil vaut donc
+**θ = 90° − α** (θ = 90° à pente nulle : compression perpendiculaire, f_c,90 ; θ → 0 quand
+la pente tend vers la verticale : compression parallèle, f_c,0).
 
 Active uniquement si pente_rad est défini et non nul (élément incliné).
 La contrainte de compression oblique est calculée depuis la réaction d'appui V_d,
@@ -31,13 +32,14 @@ from ...protocoles.verification import ResultatVerification, VerificationELU
 class CompressionOblique(VerificationELU):
     """Compression oblique à l'appui — formule de Hankinson — EC5 §6.2.2.
 
-    σ_c,α,d = V_d / A_appui ≤ f_c,α,d = f_c,0,d / ( f_c,0,d / (k_c,90 × f_c,90,d) × sin²α + cos²α )
+    σ_c,θ,d = V_d / A_appui ≤ f_c,θ,d, avec θ = 90° − α (sin²θ = cos²α, cos²θ = sin²α)
 
     Active uniquement si le fil suit le rampant (``espace.compression_oblique``, chevron) et si
     pente_rad est défini et non nul (α > 0). Pour une panne, le fil est horizontal : la réaction
     est perpendiculaire au fil et ``Appui`` (§6.1.5) suffit.
-    Si α = 0 : dégénère en compression parallèle (non applicable, vérif. non active).
-    Si α = 90° : dégénère en compression transversale (vérif. Appui §6.1.5).
+    Si α = 0 : θ = 90°, dégénère en compression transversale (vérif. Appui §6.1.5).
+    f_c,θ,d ≥ k_c,90 × f_c,90,d pour tout θ : ``Appui`` reste donc au moins aussi sévère ;
+    cette vérification ne devient jamais déterminante, elle documente l'angle réel.
     """
 
     @property
@@ -70,8 +72,9 @@ class CompressionOblique(VerificationELU):
             return ResultatVerification(self.id_verification, zeros, false_mask)
 
         alpha: float = espace.pente_rad
-        sin2: float = math.sin(alpha) ** 2
-        cos2: float = math.cos(alpha) ** 2
+        # θ = 90° − α : angle entre la réaction verticale et le fil (qui suit le rampant)
+        sin2: float = math.cos(alpha) ** 2  # sin²θ
+        cos2: float = math.sin(alpha) ** 2  # cos²θ
 
         # Largeur de section [mm] par matériau
         b_arr: np.ndarray = np.array(

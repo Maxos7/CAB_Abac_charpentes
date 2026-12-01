@@ -32,7 +32,7 @@ couvertes = ["Épicéa", "Douglas", "Chêne", "Pin"]
 
 # ── GARDE-FOUS D'EXÉCUTION (communs ; un profil peut les surcharger dans [profil.controles]) ──────
 # Si l'un d'eux est violé, AUCUN stock n'est écrasé (code de sortie 3) ; les rapports
-# bilan_regen_<profil>.csv, rejets_regen_<profil>.csv et categories_candidates_<profil>.csv sont
+# les tables rapport_bilan, rapport_rejets et rapport_candidates de resultats/stock.duckdb sont
 # écrits à côté du stock enrichi.
 [controles]
 mode_strict          = false    # true (ou --strict) : les causes_bloquantes arrêtent l'exécution
@@ -59,7 +59,7 @@ id_produit_en_double            = 0
 
 [[profil]]
 nom    = "bois_structure"
-sortie = "resultats/stock_enrichi.csv"
+sortie = "resultats/stock_enrichi.csv"   # CSV d'export, écrit seulement avec [sortie] export_csv = true (sinon : table article_bois_structure)
 
 # ── PÉRIMÈTRE : quelles catégories SAPEG sont du bois de structure ───────────────────────────────
 # Un code désigne la branche ENTIÈRE (le nœud et tous ses descendants, d'après la table des

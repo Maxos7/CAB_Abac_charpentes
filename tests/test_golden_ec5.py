@@ -347,14 +347,16 @@ def test_compression_oblique_seulement_pour_le_chevron():
 
 
 def test_compression_oblique_hankinson_ec5_6_16():
-    """f_c,α,d = f_c0 / ( f_c0/(kc90·f_c90) sin²α + cos²α ) ; σ = V·1000 / (b·l_appui)."""
+    """θ = 90° − α entre réaction verticale et fil : f_c,θ,d = f_c0 / ( f_c0/(kc90·f_c90) sin²θ + cos²θ )."""
     cfg, ch, e, (taux, _, val), _ = _vent_cfg(
         "Chevron", usage="chevron", double_flexion=False, fleches_double=False, k_c90=1.5
     )
     i = _idx(e, "ELU_STR_G+W")
     a = math.radians(30)
     fc0, fc90 = float(e.f_c0_d_CM[i, 0]), float(e.f_c90_d_CM[i, 0])
-    f_alpha = fc0 / (fc0 / (1.5 * fc90) * math.sin(a) ** 2 + math.cos(a) ** 2)
+    theta = math.pi / 2 - a
+    f_alpha = fc0 / (fc0 / (1.5 * fc90) * math.sin(theta) ** 2 + math.cos(theta) ** 2)
+    assert f_alpha >= 1.5 * fc90 - 1e-9  # jamais plus sévère que l'appui perpendiculaire (kc90·fc90)
     sigma = float(e.V_d_kN[0, i, 0]) * 1000 / (100 * 50)
     attendu = sigma / f_alpha
     # la combinaison déterminante peut différer : le taux max ELU est au moins celui de ELU_STR_G+W
@@ -381,3 +383,21 @@ def test_altitude_multi_valuee_developpee():
          "altitude_m": [200.0, 1200.0]}
     )
     assert sorted(c["altitude_m"] for c in combos) == [200.0, 1200.0]
+
+
+def test_gt_bmr_prend_les_valeurs_des_lamelles():
+    """GT18/GT24 (BMR, FNB fiche n°7 / NF EN 14080) = propriétés des lamelles C18/C24 ; k_def du bois massif."""
+    from importlib.resources import files
+
+    base = files("abac_charpente_vectoriser.donnees")
+    mat = pd.read_csv(str(base.joinpath("materiaux_bois.csv")), sep=";", comment="#").set_index("classe")
+    cols = ["f_m_k_MPa", "f_v_k_MPa", "f_c90_k_MPa", "f_t0_k_MPa", "f_c0_k_MPa", "f_t90_k_MPa",
+            "E_0_mean_MPa", "E_0_05_MPa", "rho_k_kgm3"]
+    for gt, c in (("GT18", "C18"), ("GT24", "C24")):
+        assert mat.loc[gt, cols].tolist() == mat.loc[c, cols].tolist()
+        assert mat.loc[gt, "famille"] == "bois_massif_reconstitue"
+    kdef = pd.read_csv(str(base.joinpath("kdef.csv")), sep=";", comment="#")
+    bmr = kdef[kdef.famille == "bois_massif_reconstitue"].sort_values("classe_service")
+    assert bmr.k_def.tolist() == [0.6, 0.8, 2.0]
+    gm = pd.read_csv(str(base.joinpath("gamma_m.csv")), sep=";", comment="#")
+    assert dict(zip(gm.famille, gm.gamma_M))["bois_massif_reconstitue"] == 1.30

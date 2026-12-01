@@ -52,7 +52,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .chargeur.depuis_csv import charger_depuis_csv
+from .chargeur.depuis_csv import charger_depuis_dataframe
 from .chargeur.filtre import appliquer_filtres
 from .ec0.combinaisons import generer_combinaisons
 from .modeles.config_calcul import ConfigCalculVect, RegleFiltre
@@ -161,11 +161,11 @@ def _dedupliquer_sections(
 
 
 def _longueurs_max_articles(
-    chemin_stock: Path,
+    stock: pd.DataFrame,
     mappage_colonnes: dict[str, str],
     materiaux: list[ConfigMatériauVect],
 ) -> list[float | None]:
-    """Longueur commerciale max de chaque article, lue dans le CSV stock (jointure en sortie uniquement).
+    """Longueur commerciale max de chaque article, lue dans le stock (jointure en sortie uniquement).
 
     La valeur ``L_max_m`` du stock n'entre jamais dans le calcul. Jointure sur ``id_produit`` (article
     exact) ; à défaut, repli sur l'identifiant ``classe_b×h`` (maximum par section). ``None`` si inconnue.
@@ -174,7 +174,7 @@ def _longueurs_max_articles(
     """
     from loguru import logger
 
-    df: pd.DataFrame = pd.read_csv(chemin_stock, sep=";", comment="#", low_memory=False)
+    df: pd.DataFrame = stock.copy()
     if mappage_colonnes:
         df = df.rename(columns={v: k for k, v in mappage_colonnes.items() if v != k})
     if "L_max_m" not in df.columns:
@@ -282,30 +282,32 @@ def _regenerer_stock(
     chemin_filtres: Path = Path("configs_filtre_regen.toml"),
     nom_filtre: str = "charpente",
     chemin_regen: Path = Path("configs_regen.toml"),
-) -> Path:
-    """Appelle ``sapeg_regen_stock`` pour générer le stock filtré.
+) -> tuple[pd.DataFrame, dict]:
+    """Appelle ``sapeg_regen_stock`` : le stock est écrit dans la base PROPRE au regen, puis lu pour le calcul.
 
     Utilise les MÊMES réglages que la commande ``sapeg-regen-stock`` (``configs_regen.toml`` et
-    ``configs_filtre_regen.toml``) : le stock est identique quel que soit le point d'entrée.
+    ``configs_filtre_regen.toml``) : le stock est identique quel que soit le point d'entrée. La base du regen
+    est ``<chemin_sortie>/stock.duckdb`` ; le calcul la lit en lecture seule, par le filtre ``nom_filtre``
+    (vue ``vue_<filtre>`` : articles retenus), puis en copie le contenu dans sa propre base.
 
     Parameters
     ----------
     chemin_source:
         Répertoire contenant ``ALL_PRODUIT_*.csv`` (ou chemin direct du fichier).
     chemin_sortie:
-        Répertoire de sortie — ``stock_enrichi.csv`` y sera écrit (si un seul profil est défini).
+        Répertoire de sortie — ``stock.duckdb`` y sera écrit.
     chemin_filtres:
         Chemin vers ``configs_filtre_regen.toml``. Défaut : ``./configs_filtre_regen.toml``.
     nom_filtre:
         Nom du filtre à utiliser comme stock de calcul. Défaut : ``"charpente"``.
-        Si le filtre n'existe pas dans le TOML, ``stock_enrichi.csv`` est utilisé.
+        Si aucun filtre n'est défini dans le TOML, le stock enrichi du premier profil est utilisé.
     chemin_regen:
         Chemin vers ``configs_regen.toml`` (réglages et profils). Défaut : ``./configs_regen.toml``.
 
     Returns
     -------
-    Path
-        Chemin du CSV stock filtré (ou ``stock_enrichi.csv`` en fallback).
+    tuple[pd.DataFrame, dict]
+        Le stock (lignes retenues et exclues du filtre) et son origine (base, table, empreintes, date).
 
     Raises
     ------
@@ -315,30 +317,35 @@ def _regenerer_stock(
     from loguru import logger
     import sapeg_regen_stock
 
-    stock_enrichi_path: Path = chemin_sortie / "stock_enrichi.csv"
+    base: Path = chemin_sortie / "stock.duckdb"
     reglages = sapeg_regen_stock.charger_reglages(chemin_regen, chemin_filtres)
 
-    logger.info(f"Régénération stock depuis : {chemin_source}")
-    dict_filtres: dict[str, Path] = sapeg_regen_stock.run(
-        chemin_source,
-        reglages,
-        stock_enrichi_path=stock_enrichi_path,
-    )
+    logger.info(f"Régénération stock depuis : {chemin_source} -> {base}")
+    tables: dict[str, str] = sapeg_regen_stock.run(chemin_source, reglages, base=base)
 
-    # Utiliser le CSV du filtre nommé si disponible, sinon fallback stock_enrichi
-    if nom_filtre in dict_filtres:
-        chemin_calcul: Path = dict_filtres[nom_filtre]
-        logger.info(f"Stock filtré '{nom_filtre}' : {chemin_calcul}")
+    if nom_filtre in tables:
+        table: str = tables[nom_filtre]
+        logger.info(f"Stock filtré '{nom_filtre}' : vue {table}")
     else:
         if reglages.filtres:
             raise ValueError(
                 f"Filtre '{nom_filtre}' introuvable dans configs_filtre_regen.toml "
-                f"(filtres disponibles : {list(dict_filtres)})"
+                f"(filtres disponibles : {list(tables)})"
             )
-        chemin_calcul = stock_enrichi_path
-        logger.info(f"Stock enrichi : {chemin_calcul}")
+        table = sapeg_regen_stock.table_article(reglages.profils[0].nom)
+        logger.info(f"Stock enrichi : table {table}")
 
-    return chemin_calcul
+    stock: pd.DataFrame = sapeg_regen_stock.lire_table(base, table)
+    historique: pd.DataFrame = sapeg_regen_stock.lire_table(base, "execution")
+    meta = historique[historique["statut"] == "ok"].sort_values("date_utc").iloc[-1]  # dernière exécution réussie
+    origine: dict = {
+        "source": "regen",
+        "base_stock": str(base),
+        "table": table,
+        "filtre": nom_filtre if nom_filtre in tables else "",
+        **{k: meta[k] for k in ("date_utc", "fichier_source", "empreinte_source", "empreinte_config")},
+    }
+    return stock, origine
 
 
 def run(
@@ -431,12 +438,13 @@ def run(
             f"— colonnes CSV utilisées telles quelles, filtrage sur classe_resistance"
         )
 
-    # ── Stock : régénération ou fichier direct ────────────────────────────────
+    # ── Stock : régénération (base du regen) ou fichier CSV direct ────────────
     if chemin_stock is not None:
         logger.info(f"Stock direct : {chemin_stock}")
-        chemin_stock_calcul: Path = chemin_stock
+        df_stock: pd.DataFrame = pd.read_csv(chemin_stock, sep=";", comment="#", low_memory=False)
+        origine_stock: dict = {"source": "csv", "chemin": str(chemin_stock)}
     else:
-        chemin_stock_calcul = _regenerer_stock(
+        df_stock, origine_stock = _regenerer_stock(
             chemin_source, chemin_sortie, chemin_filtres, nom_filtre, chemin_toml_regen
         )
 
@@ -448,9 +456,9 @@ def run(
         raise ValueError("Aucune [[config_calcul]] trouvée dans le fichier TOML.")
 
     # ── Chargement matériaux ──────────────────────────────────────────────────
-    logger.info(f"Chargement stock : {chemin_stock_calcul}")
-    tous_materiaux = charger_depuis_csv(
-        chemin_stock_calcul,
+    logger.info(f"Chargement stock : {len(df_stock)} lignes ({origine_stock.get('source')})")
+    tous_materiaux = charger_depuis_dataframe(
+        df_stock,
         mappage_colonnes=mappage_colonnes or None,
         filtrage_colonne=filtrage_col,
         filtrage_valeur=filtrage_val,
@@ -478,6 +486,7 @@ def run(
     pos_article: dict[int, int] = {id(m): i for i, m in enumerate(tous_materiaux)}
     perimetres: dict[str, list[int]] = {}
     base: BaseAbaque = BaseAbaque(chemin_sortie / "abaque.duckdb")
+    base.ecrire_stock_source(df_stock, origine_stock)  # copie du stock + son origine : base autonome
     logger.info(
         f"{len(sections_globales)} sections distinctes pour {len(tous_materiaux)} articles "
         f"→ base {chemin_sortie / 'abaque.duckdb'}"
@@ -674,7 +683,7 @@ def run(
             "classe_estimee": [m.classe_estimee for m in tous_materiaux],
             "id_section": section_de_article,
             "longueur_max_article_m": pd.array(
-                _longueurs_max_articles(chemin_stock_calcul, mappage_colonnes, tous_materiaux),
+                _longueurs_max_articles(df_stock, mappage_colonnes, tous_materiaux),
                 dtype="Float64",
             ),
         }
@@ -853,6 +862,19 @@ def cli() -> None:
         regenerer_vues(args.sortie / "abaque.duckdb", args.toml_sortie, args.sortie)
         return
 
+    try:
+        _lancer(args)
+    except RuntimeError as e:
+        if type(e).__name__ != "BaseVerrouillee":  # base ouverte ailleurs : message clair, pas de traceback
+            raise
+        from loguru import logger
+
+        logger.error(str(e))
+        sys.exit(2)
+
+
+def _lancer(args) -> None:
+    """Exécute le calcul avec les arguments de la ligne de commande."""
     run(
         chemin_toml=args.toml_calcul,
         chemin_source=args.source,

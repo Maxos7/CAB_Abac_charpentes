@@ -1,4 +1,5 @@
-# configs_sortie_vect.toml — Exports CSV depuis la vue "abaque" de resultats/abaque.duckdb
+# configs_sortie_vect.toml — Vues de sortie, créées DANS la base resultats/abaque.duckdb (vue_<nom>).
+# Un CSV n'est écrit que pour les vues portant « csv = true » (ici : seulement le questionnaire).
 # Référence complète : modeles_config.md
 # CLI : uv run abac-vect --toml-sortie configs_sortie_vect.toml
 
@@ -20,6 +21,7 @@ ordre_classes_resistance = [
 [[vue]]
 nom            = "questionnaire"
 description    = "Format questionnaire — comparaison TypeForms + liste articles"
+csv            = true
 fichier_sortie = "abaque_questionnaire.csv"
 type           = "filtre"
 colonnes       = [
@@ -39,10 +41,12 @@ trier_par      = ["indice_de_classement"]
 
 
 # ── Vue calcul vérifiée (sans doublons article) ───────────────────────────────
+# Vue SQL dans la base seulement (pas de CSV : csv = false par défaut). Lecture : SELECT * FROM vue_verification_calcul
 [[vue]]
 nom              = "verification calcul"
 description      = "Toutes portées vérifiées par section × config — sans doublons article"
-fichier_sortie   = "verification_calcul.csv"
+csv              = false
+fichier_sortie   = "verification_calcul.csv"   # utilisé seulement si csv = true
 type             = "filtre"
 exclure_colonnes = ["id_produit", "libelle", "essence", "classe_estimee", "longueur_max_article_m", "indice_de_classement"]
 deduplicer       = true

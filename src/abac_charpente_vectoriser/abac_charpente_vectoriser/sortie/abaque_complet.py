@@ -26,7 +26,7 @@ COLS_CONFIG: tuple[str, ...] = (
     "id_config_calcul", "type_poutre", "usage", "pente_deg", "entraxe_m", "classe_service",
     "g_k_kNm2", "g2_k_kNm2", "q_k_kNm2", "categorie_q", "s_k_kNm2", "w_k_kNm2",
     "type_toiture_vent", "double_flexion", "fleches_double", "contre_fleche_mm", "second_oeuvre",
-    "entraxe_antideversement_mm", "longueur_appui_mm", "limite_fleche_inst",
+    "entraxe_antideversement_mm", "longueur_appui_mm", "marge_longueur_article_m", "limite_fleche_inst",
     "limite_fleche_fin_brut", "limite_fleche_fin", "limite_fleche_2",
 )
 # Colonnes décrivant l'article / la section : portées par les tables ``articles`` et ``sections``
@@ -122,6 +122,12 @@ def construire_df_complet(
         "second_oeuvre": config.second_oeuvre,
         "entraxe_antideversement_mm": config.entraxe_antideversement_mm,
         "longueur_appui_mm": config.longueur_appui_mm,
+        # Longueur à ajouter à la portée pour qu'un article soit jugé assez long (2 appuis par défaut)
+        "marge_longueur_article_m": (
+            config.marge_longueur_article_mm
+            if config.marge_longueur_article_mm is not None
+            else 2.0 * (config.longueur_appui_mm[0] if isinstance(config.longueur_appui_mm, list) else config.longueur_appui_mm)
+        ) / 1000.0,
         "limite_fleche_inst": limite_fleche_inst_eff,
         "limite_fleche_fin_brut": limite_fleche_fin_brut_eff,
         "limite_fleche_fin": limite_fleche_fin_eff,

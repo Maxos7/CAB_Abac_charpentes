@@ -29,7 +29,7 @@ Suit ci dessous, pour chaque fichier .toml, les groupement de paramétre, leur p
 | `[essences]` | Essences | `couvertes` (essences du questionnaire), `autre`, `motifs` (liste ordonnée `{ motif, nom }`) |
 | `[disponibilite]` | Disponibilité | `valeurs_vraies` (colonne « disponibilite »), `prefixe_stocke` (colonne « stocke ») |
 | `[id_materiau]` | Identifiant d'article | `prefixe`, `longueur_hex` |
-| `[sortie]` | Fichiers de sortie | `encodage`, `separateur`, `diff_ignorer`, `format_libelle_config` (colonne `libelle_config_materiau`, pour les profils qui produisent `b_mm`, `h_mm`, `classe_resistance`, `L_max_m`) |
+| `[sortie]` | Base DuckDB du stock (propre au regen) et export CSV | `base` (défaut `resultats/stock.duckdb` : base du stock, **propre au regen**, seul à y écrire), `export_csv` (défaut `false` : écrit aussi les CSV aux chemins `sortie` des profils et filtres ; sinon `sapeg-regen-stock exporter` plus tard), `encodage`, `separateur` (format des CSV exportés), `diff_ignorer`, `format_libelle_config` (colonne `libelle_config_materiau`, pour les profils qui produisent `b_mm`, `h_mm`, `classe_resistance`, `L_max_m`) |
 | `[controles]` | Garde-fous communs | voir ci-dessous |
 
 ### `[controles]`
@@ -97,7 +97,7 @@ Exemple (profil bois, colonnes de sortie et identifiant à adapter) :
 ```toml
 [[profil]]
 nom    = "bois_structure"
-sortie = "resultats/stock_enrichi.csv"
+sortie = "resultats/stock_enrichi.csv"   # chemin du CSV d'EXPORT (écrit seulement si export_csv) ; table : article_bois_structure
 branches_incluses      = ["CB30001", "CB30002", "CB50179"]
 branches_exclues       = ["CB40005", "CB40006", "CB40011"]
 unites_vente_acceptees = ["u"]
@@ -204,7 +204,7 @@ Toutes les règles sont combinées en ET logique. Discriminées par `type`.
 ```toml
 [[filtre]]
 nom         = "charpente"
-sortie      = "resultats/stock_charpente.csv"
+sortie      = "resultats/stock_charpente.csv"   # CSV d'export des articles retenus (si export_csv) ; vues : vue_charpente et vue_charpente_exclus
 description = "Produits charpente bois massif"
 
   [[filtre.regles]]
@@ -306,7 +306,7 @@ Les champs marqués **multi-val.** acceptent un scalaire ou une liste → produi
 | Paramètre | Type | Oblig. | Défaut | Multi-val. | Valeurs / Notes |
 |-----------|------|:------:|--------|:----------:|-----------------|
 | `id_config_calcul` | str | **Oui** | — | Non | Identifiant unique |
-| `type_poutre` | str | **Oui** | — | Non | `"Panne"`, `"PanneDeversee"`, `"PanneAplomb"`, `"Solive"`, `"Chevron"` |
+| `type_poutre` | str | **Oui** | — | Non | `"PanneDeversee"`, `"PanneAplomb"`, `"Solive"`, `"Sommier"`, `"Chevron"` |
 | `usage` | str | **Oui** | — | Non | Clé dans `limites_fleche_ec5.csv` (ex: `"panne_standard"`, `"plancher_courant"`) |
 | `L_min_m` | float | Non | `1.0` | Oui | Longueur minimale [m] |
 | `L_max_m` | float | Non | `8.0` | Oui | Longueur maximale [m] |
@@ -314,11 +314,11 @@ Les champs marqués **multi-val.** acceptent un scalaire ou une liste → produi
 | `pente_deg` | float | Non | `0.0` | Oui | Pente rampant [°] |
 | `entraxe_m` | float | Non | `0.60` | Oui | Entraxe entre poutres [m] |
 | `classe_service` | int | Non | `1` | Oui | **1**, 2 ou 3 |
-| `g_k_kNm2` | float | Non | `0.0` | Oui | Charges permanentes G [kN/m²] |
-| `g2_k_kNm2` | float | Non | `0.0` | Oui | Charges permanentes fragiles G2 [kN/m²] |
+| `g_k_kNm2` | float | Non | `0.0` | Oui | Charge permanente **totale** G1 + G2 [kN/m²], hors poids propre de la pièce ; doit être ≥ `g2_k_kNm2` (le moteur en déduit G1 = g_k − g2_k) |
+| `g2_k_kNm2` | float | Non | `0.0` | Oui | Part fragile G2 **incluse dans** `g_k_kNm2` [kN/m²] (carrelage, chape, cloisons), toujours défavorable |
 | `q_k_kNm2` | float | Non | `0.0` | Oui | Charges variables Q [kN/m²] |
 | `categorie_q` | str | Non | `"H"` | Non | `"H"`, `"A"` à `"G"` — lookup ψ EC5 |
-| `s_k_kNm2` | float | Non | `0.0` | Oui | Charges neige S [kN/m²] (projection horizontale) |
+| `s_k_kNm2` | float | Non | `0.0` | Oui | Neige **au sol** S [kN/m²] (projection horizontale) ; le moteur applique μ₁(pente) et cos α (ne pas donner la valeur de toiture) |
 | `w_k_kNm2` | float | Non | `0.0` | Oui | Pression vent W [kN/m²] |
 | `type_toiture_vent` | str | Non | `"1_pan"` | Non | `"1_pan"`, `"2_pans"`, `"terrasse"` |
 | `c_pe_pression` | float | Non | CSV (0,8) | Non | Force c_pe en pression (vent ⊥ rampant) |
@@ -335,6 +335,7 @@ Les champs marqués **multi-val.** acceptent un scalaire ou une liste → produi
 | `limite_fleche_fin` | float | Non | — | Non | Override limite ELS finale [L/x] |
 | `limite_fleche_2` | float | Non | — | Non | Override limite ELS second-œuvre [L/x] |
 | `longueur_appui_mm` | float | Non | `50.0` | Oui | Longueur d'appui EC5 §6.1.5 [mm] |
+| `marge_longueur_article_mm` | float | Non | `2 × longueur_appui_mm` | Non | Marge ajoutée à la portée : un article doit mesurer au moins portée + marge, sinon il est marqué `longueur_dépassée`. Protège d'une portée saisie sans les appuis |
 | `k_c90` | float | Non | `1.0` | Oui | Facteur appui k_c90 EC5 §6.1.5(4) |
 | `entraxe_antideversement_mm` | float | Non | `0.0` | Non | 0 = longueur complète [mm] |
 
@@ -476,11 +477,13 @@ longueur_appui_mm = 40.0
 
 # `configs_sortie_vect.toml` — Exports CSV
 
+Le calcul écrit toutes ses données dans `resultats/abaque.duckdb`. Chaque `[[vue]]` de ce fichier est une **requête SQL sur la vue `abaque`**, enregistrée dans la base sous le nom `vue_<nom>` (vue persistante, lisible sans relancer le calcul ; une vue de type `agregation` est une table). Un CSV n'est écrit que si la vue porte `csv = true`. Pour une vue **paramétrée**, DuckDB offre les macros de table (`CREATE MACRO portees(pente) AS TABLE SELECT * FROM abaque WHERE pente_deg = pente`). Les vues portent sur la vue `abaque` (colonnes : [docs/COLONNES_ABAQUE.md](docs/COLONNES_ABAQUE.md)). `uv run abac-vect --vues-seulement` régénère ces CSV sans recalculer ; `--export-complet` écrit en plus toute la vue en `abaque_complet_global.csv` (très volumineux). Les CSV sont en UTF-8 avec BOM, séparateur `;`, booléens `True`/`False`, colonnes de taux renommées `<id>_[elu]` / `<id>_[els]`.
+
 ### `[indice_de_classement]`
 
 | Paramètre | Type | Obligatoire | Défaut | Notes |
 |-----------|------|:-----------:|--------|-------|
-| `actif` | bool | Non | `true` | `false` supprime la colonne de tous les exports |
+| `actif` | bool | Non | `true` | `false` supprime la colonne `indice_de_classement` de la vue et des exports |
 | `poids_section` | float | Non | `1.0` | Critère section fine (b×h minimal) — `0` désactive |
 | `poids_longueur` | float | Non | `1.0` | Critère longueur proche (L_max_article − L_m minimal) — `0` désactive |
 | `poids_classe` | float | Non | `1.0` | Critère classe faible — `0` désactive |
@@ -497,16 +500,19 @@ longueur_appui_mm = 40.0
 | `fichier_sortie` | str | Non | `"{nom}.csv"` | Chemin relatif au répertoire de sortie |
 | `type` | str | **Oui** | — | `"agregation"` \| `"filtre"` |
 | `colonnes` | list[str] | Non | `[]` | Colonnes à retenir ; `[]` = toutes |
+| `exclure_colonnes` | list[str] | Non | `[]` | `type="filtre"` uniquement — colonnes retirées de la sortie |
+| `deduplicer` | bool | Non | `false` | `type="filtre"` uniquement — supprime les lignes identiques (après sélection des colonnes) |
 | `trier_par` | list[str] | Non | `[]` | Ordre de tri après filtrage/agrégation |
 | `groupby` | list[str] | Si `type="agregation"` | — | Colonnes de regroupement |
 | `cles_groupe` | list[str] | Non | — | `type="filtre"` uniquement — colonnes définissant un groupe |
 | `limite_par_groupe` | int | Non | — | `type="filtre"` uniquement — nb max articles retenus par groupe (après tri) |
+| `csv` | bool | Non | `false` | `true` : écrit aussi un CSV (`fichier_sortie`). Sans `csv`, la vue n'existe que dans la base (`vue_<nom>`) |
 
 **Colonnes auto-générées par `type = "agregation"` :**
 
 | Colonne | Description |
 |---------|-------------|
-| `longueur_max_admissible_m` | Portée max vérifiée (taux_global ≤ 1.0) par groupe |
+| `longueur_max_admissible_m` | Plus grande portée vérifiée **avant le premier échec**, par groupe |
 | `verif_determinante` | Vérification au taux le plus élevé |
 | `taux_determinant` | Valeur de ce taux |
 
@@ -516,7 +522,7 @@ longueur_appui_mm = 40.0
 
 | Paramètre | Type | Obligatoire | Notes |
 |-----------|------|:-----------:|-------|
-| `champ` | str | **Oui** | Nom de colonne du DataFrame |
+| `champ` | str | **Oui** | Nom de colonne de la vue `abaque` (noms internes, ex. `verifie`, `elu_sigma_m_y`) ; un champ inconnu est ignoré |
 | `operateur` | str | **Oui** | `"egal"`, `"different"`, `"inferieur"`, `"superieur"`, `"inferieur_egal"`, `"superieur_egal"`, `"contient"`, `"in"` |
 | `valeur` | str \| float \| int \| bool \| list | **Oui** | Liste si `operateur = "in"`, scalaire sinon ; `"contient"` insensible à la casse |
 

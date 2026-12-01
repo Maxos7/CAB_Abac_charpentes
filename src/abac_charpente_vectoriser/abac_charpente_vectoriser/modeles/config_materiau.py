@@ -29,7 +29,7 @@ class ConfigMatériauVect:
         Classe de résistance EN 338 ou EN 14080 (ex: "C24", "GL28h").
     famille:
         Famille de produit pour lookup kmod/kdef/gamma_M
-        ("bois_massif", "bois_lamelle_colle", "bois_reconstitue").
+        ("bois_massif", "bois_lamelle_colle", "bois_massif_reconstitue").
     b_mm:
         Largeur de la section en mm. None si section personnalisée.
     h_mm:

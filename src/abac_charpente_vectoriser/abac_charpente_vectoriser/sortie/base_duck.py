@@ -12,12 +12,14 @@ Tables (une ligne par…)
 ``sections``     section distincte (classe, b, h) — c'est l'unité de calcul
 ``articles``     article du stock : id_produit, libellé, essence, classe estimée, longueur max
 ``perimetres``   (config de base, article) : articles retenus par les filtres d'une ``[[config_calcul]]``
+``stock_source``  copie du stock utilisé (table du filtre du regen) ; ``stock_source_origine`` : d'où il vient
 ``resultats``    (combinaison, section, longueur) : taux, combinaisons déterminantes, valeurs
 
 Vue ``abaque``
 --------------
 Reconstitue l'ancien tableau « une ligne par article × longueur » (mêmes noms de colonnes), avec :
-``longueur_max_article_m``, le marquage ``longueur_dépassée`` et ``indice_de_classement``.
+``longueur_max_article_m``, le marquage ``longueur_dépassée`` (article plus court que portée + marge
+d'appui) et ``indice_de_classement``.
 Les vues de sortie (``configs_sortie_vect.toml``) interrogent cette vue.
 
 Exemple (lecture seule, après un calcul) :
@@ -38,6 +40,10 @@ import pandas as pd
 from .abaque_complet import COLS_CONFIG, COLS_MATERIAU
 
 
+class BaseVerrouillee(RuntimeError):
+    """La base est ouverte par un autre processus (éditeur SQL, autre calcul…)."""
+
+
 def _q(nom: str) -> str:
     """Identifiant SQL entre guillemets."""
     return '"' + nom.replace('"', '""') + '"'
@@ -54,9 +60,16 @@ class BaseAbaque:
     def __init__(self, chemin: Path, taille_bloc: int = 50) -> None:
         self.chemin = Path(chemin)
         self.chemin.parent.mkdir(parents=True, exist_ok=True)
-        for f in (self.chemin, self.chemin.with_name(self.chemin.name + ".wal")):
-            f.unlink(missing_ok=True)  # un .duckdb ne rétrécit pas : on repart d'un fichier neuf
-        self.con = duckdb.connect(str(self.chemin))
+        try:
+            for f in (self.chemin, self.chemin.with_name(self.chemin.name + ".wal")):
+                f.unlink(missing_ok=True)  # un .duckdb ne rétrécit pas : on repart d'un fichier neuf
+            self.con = duckdb.connect(str(self.chemin))
+        except (PermissionError, duckdb.IOException) as e:
+            raise BaseVerrouillee(
+                f"Base verrouillée : {self.chemin}\n"
+                "Un autre programme la tient ouverte (souvent l'éditeur SQL de "
+                "VSCodium : ATTACH). Détachez-la (DETACH <alias>) ou fermez l'éditeur, puis relancez."
+            ) from e
         self._taille_bloc = taille_bloc
         self._configs: list[dict] = []
         self._resultats: list[pd.DataFrame] = []
@@ -99,6 +112,16 @@ class BaseAbaque:
         if self._configs:
             self._inserer("configs", pd.DataFrame(self._configs))
             self._configs = []
+
+    def ecrire_stock_source(self, stock: pd.DataFrame, origine: dict) -> None:
+        """Copie du stock utilisé pour ce calcul (tables ``stock_source`` et ``stock_source_origine``).
+
+        La base d'abaque reste ainsi autonome et traçable : elle garde le stock tel qu'il était (même si le
+        regen est relancé plus tard) et son origine (base du regen, table du filtre, empreintes, date).
+        """
+        self.vider()
+        self._inserer("stock_source", stock)
+        self._inserer("stock_source_origine", pd.DataFrame([{k: str(v) for k, v in origine.items()}]))
 
     def ecrire_referentiels(
         self,
@@ -153,7 +176,12 @@ def creer_vue_abaque(con: duckdb.DuckDBPyConnection, config_indice: dict | None 
     res_cols = [c for c in _colonnes(con, "resultats") if c not in ("id_config_calcul", "id_section")]
     taux_cols = [c for c in res_cols if c not in ("longueur_m", "taux_global", "verifie", "verifie_raison")]
 
-    dep = "(a.longueur_max_article_m IS NOT NULL AND r.longueur_m > a.longueur_max_article_m)"
+    # Article trop court : il doit couvrir la portée PLUS la marge d'appui (aucune confiance dans la
+    # façon dont l'utilisateur lit « portée entre appuis »)
+    dep = (
+        "(a.longueur_max_article_m IS NOT NULL "
+        'AND r.longueur_m + c."marge_longueur_article_m" > a.longueur_max_article_m)'
+    )
     sel = [f"c.{_q(c)}" for c in COLS_CONFIG] + [f"c.{_q(c)}" for c in cfg_cols]
     sel += [
         "a.id_produit", "a.libelle", "a.essence", "s.id_config_materiau", "s.classe_resistance",

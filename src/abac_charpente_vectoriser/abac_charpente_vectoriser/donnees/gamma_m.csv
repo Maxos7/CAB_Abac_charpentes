@@ -2,4 +2,6 @@
 famille;gamma_M
 bois_massif;1.30
 bois_lamelle_colle;1.25
-bois_reconstitue;1.25
+# bois_massif_reconstitue (BMR) : 1,30 (valeur du bois massif) par prudence, SANS source normative pour le BMR.
+# À remplacer par la valeur du tableau 2.3 de la NF EN 1995-1-1/NA (texte officiel) une fois vérifiée.
+bois_massif_reconstitue;1.30

@@ -140,9 +140,17 @@ mots_structure = ["charpente", "chevron", "solive", "madrier", "poutre", "ossatu
 
 # ── Fichiers de sortie ───────────────────────────────────────────────────────────────────────────
 [sortie]
+# Base DuckDB PROPRE au regen (il est le seul à y écrire) : article_<profil>, filtre_resultat, vue_<filtre>,
+# vue_<filtre>_exclus, rapport_bilan / rapport_rejets / rapport_candidates / rapport_diff, execution (historique).
+# abac-vect l'attache en lecture seule et y lit la table du filtre demandé ; n'importe quel outil peut en faire autant.
+base       = "resultats/stock.duckdb"
+# true : écrit AUSSI les CSV, aux chemins « sortie » des profils et des filtres. Sinon la base seule
+# fait foi ; les CSV peuvent être exportés plus tard : sapeg-regen-stock exporter.
+export_csv = false
+# Format des CSV exportés.
 encodage   = "utf-8"
 separateur = ";"
-# Colonnes ignorées par la comparaison avec l'exécution précédente (diff_regen_<profil>.csv).
+# Colonnes ignorées par la comparaison avec l'exécution précédente (table rapport_diff).
 diff_ignorer = ["config_hash", "ligne_csv_source"]
 # Libellé de configuration matériau (colonne libelle_config_materiau, écrite pour les profils qui
 # produisent b_mm, h_mm, classe_resistance et L_max_m) ; champs : b, h (mm), classe, L (m).

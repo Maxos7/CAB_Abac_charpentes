@@ -2,11 +2,16 @@
 
 Transforme l'export SAPEG `ALL_PRODUIT_*.csv` en stocks utilisables par le calcul, **un par famille d'articles** (profil) :
 
-| Sortie | Contenu |
+| Objet de `resultats/stock.duckdb` | Contenu |
 |--------|---------|
-| `resultats/stock_enrichi.csv` | Profil `bois_structure` : produits de bois de structure retenus, avec essence, classe, annotations |
-| `resultats/stock_charpente.csv` | Résultat du filtre (`configs_filtre_regen.toml`) : produits retenus et exclus avec la règle violée |
-| un CSV par profil ajouté | ex. `resultats/stock_visserie.csv` |
+| table `article_<profil>` (ex. `article_bois_structure`) | **Une seule copie** des articles du profil, typés : `categories` en liste (`VARCHAR[]`), `disponible` et `classe_estimee` booléens, dimensions en `DOUBLE` |
+| table `filtre_resultat` | Verdict de chaque filtre (`filtre`, `id_produit`, `statut` = retenu / exclu, `regle_violee`) |
+| vue `vue_<filtre>` (ex. `vue_charpente`) | Les articles **retenus** par le filtre : c'est ce que lit le calcul |
+| vue `vue_<filtre>_exclus` | Les articles exclus, avec la règle violée |
+| tables `rapport_bilan`, `rapport_rejets`, `rapport_candidates`, `rapport_diff` | Rapports, une table par type, colonne `profil` |
+| table `execution` | **Historique** : une ligne ajoutée à chaque exécution (date, statut `ok` / `bloque`, fichier source, empreintes, violations, bilans) |
+
+Le regen écrit **dans sa propre base DuckDB** (`[sortie].base`, défaut `resultats/stock.duckdb`), dont il est le seul auteur. Les articles, le verdict des filtres et les vues sont écrits **dans une transaction** (tout ou rien) ; un filtre est une **vue** sur l'article (aucune copie des données). Aucun CSV par défaut : `export_csv = true` dans `[sortie]`, ou `sapeg-regen-stock exporter` (tables et vues), les écrit à la demande ; les listes sont alors jointes par « @ ». `abac-vect` attache cette base en lecture seule et lit la vue du filtre demandé. Les tables de l'ancienne organisation (`stock_enrichi_*`, `stock_<filtre>`, `regen_*`) sont supprimées au premier regen.
 
 Lancement : `uv run sapeg-regen-stock regenerer --source "." --filtres configs_filtre_regen.toml --config configs_regen.toml`
 Réglages : [modeles_config.md](../modeles_config.md).
@@ -14,7 +19,7 @@ Réglages : [modeles_config.md](../modeles_config.md).
 ## Architecture
 
 ```
-reglages_defaut.toml ─┐                       ┌─ profil « bois_structure » ─► stock_enrichi.csv ─► filtres
+reglages_defaut.toml ─┐                       ┌─ profil « bois_structure » ─► table article_<profil> ─► filtres (vues)
 configs_regen.toml  ──┼─► Reglages (validés) ─┤
 configs_filtre…toml ──┘                       └─ profil « visserie »        ─► stock_visserie.csv
                                     CSV SAPEG lu UNE fois, parcouru par chaque profil
@@ -35,7 +40,7 @@ configs_filtre…toml ──┘                       └─ profil « visserie 
 
 1. Ajouter un `[[profil]]` à `configs_regen.toml` (exemple commenté en fin de fichier) : `nom`, `sortie`, périmètre par `branches_incluses` (codes de `donnees/categories_sapeg.csv`).
 2. Déclarer ses attributs avec des `[[profil.attribut]]` : une colonne du CSV, un motif cherché dans le libellé, une table de motifs ou une constante ; `requis`, `valeurs_acceptees` et `identifiant` pour les contrôles.
-3. Lancer : le profil a ses propres rapports (`bilan_regen_<nom>.csv`…) et son stock. Aucun code à modifier.
+3. Lancer : le profil a sa table `article_<nom>` et ses lignes dans les rapports (colonne `profil`). Aucun code à modifier.
 
 Il n'y a **qu'un seul type de profil**. Le profil bois utilise les mêmes attributs, avec des **sources composites** qui encapsulent la logique propre au bois : `dimensions` (b, h, L), `classe_resistance` (lecture, estimation), `controle_libelle` et `essence`. Un profil peut les reprendre, ou les mélanger avec des attributs libres (ex. un attribut « traitement » ajouté au bois). Une logique qui ne se décrit avec aucune source demande une nouvelle source dans `chargeur.py` (classe `Extracteur`).
 
@@ -71,7 +76,7 @@ Un produit sans classe dans le libellé (KVH, tasseaux, bois d'ossature, contrec
 
 Priorité : 1) essence + qualité (`chene|QP1` → D24) ; 2) catégorie, branche entière (contrecollé `CB40003` → GT24 ; lamellé collé structure `CB40004` → GL24h) ; 3) `classe_defaut` (bois de charpente non spécifié = déclassé C18).
 
-Les valeurs D24, GT24 et C18 sont des règles métier fournies par CAB ; GT24 est à confirmer auprès du fabricant.
+Les valeurs D24, GT24 et C18 sont des règles métier fournies par CAB. GT18/GT24 désignent le bois massif reconstitué (contrecollé, duo/trio) : classes qui correspondent directement aux classes C18/C24 des lamelles, dont le BMR reprend les propriétés (FNB, fiche produit n°7, mai 2018, NF EN 14080). Il reste à confirmer auprès du fabricant que les lamelles des articles contrecollés en stock sont bien C24 (aucune classe n'est écrite sur l'article).
 
 ## Catégories retenues (profil bois)
 
@@ -87,12 +92,12 @@ Le TOML étant la seule porte de réglage, le regen se protège lui-même (régl
 
 1. **Validation stricte du TOML** au démarrage : toute faute (clé inconnue, classe invalide, expression régulière invalide, code de catégorie absent de la table, champ de filtre inexistant…) est listée et arrête l'exécution (code 1).
 2. **Garde-fous chiffrés** : minimum de produits chargés, % maximum de rejets (total et par cause), minimum de produits retenus par filtre, par profil. Violation dans un profil : **aucun stock n'est écrasé**, code de sortie 3.
-3. **Rapports** écrits à côté du stock enrichi de chaque profil (`<nom>` = nom du profil) :
-   - `bilan_regen_<nom>.csv` : nombre de lignes par cause et % du périmètre ;
-   - `rejets_regen_<nom>.csv` : un produit rejeté par ligne (cause, détail, libellé, ligne du CSV) ;
-   - `diff_regen_<nom>.csv` : écart avec l'exécution précédente (produits ajoutés, retirés, valeurs modifiées) ;
-   - `categories_candidates_<nom>.csv` (profil bois) : catégories **hors périmètre** dont les libellés ressemblent à du bois de structure (nouvelle catégorie SAPEG ?) ;
-   - `regen_meta.json` : date, fichier source, empreintes du CSV et de la configuration, compteurs de chaque profil.
+3. **Rapports** écrits dans la base du regen, une table par type avec une colonne `profil` ; ils sont toujours écrits, même si un garde-fou bloque le stock :
+   - `rapport_bilan` : nombre de lignes par cause et % du périmètre ;
+   - `rapport_rejets` : un produit rejeté par ligne (cause, détail, libellé, ligne du CSV) ;
+   - `rapport_diff` : écart avec l'exécution précédente (produits ajoutés, retirés, valeurs modifiées) ;
+   - `rapport_candidates` (profil bois) : catégories **hors périmètre** dont les libellés ressemblent à du bois de structure (nouvelle catégorie SAPEG ?) ;
+   - `execution` (une ligne **ajoutée** à chaque exécution, y compris une exécution bloquée : l'historique se constitue seul) : date, statut, fichier source, empreintes du CSV et de la configuration, compteurs de chaque profil.
 4. **Mode strict** (`mode_strict = true` ou `--strict`) : les causes `causes_bloquantes` (classe illisible, incohérence libellé/colonnes, essence « Autre », doublon, attribut manquant…) arrêtent l'exécution.
 5. **Empreinte de configuration** : colonne `config_hash` dans les CSV (hash des défauts, des deux TOML et de la table des catégories). Deux stocks avec le même hash ont été produits avec les mêmes réglages.
 
@@ -106,7 +111,12 @@ Codes de sortie : 0 succès, 1 configuration invalide, 2 colonnes manquantes dan
 
 - Les catégories de structure et les règles de classe estimée dépendent du contenu du libellé ; un changement de rédaction des libellés SAPEG peut les mettre en défaut. Le bilan d'exécution doit être relu.
 - `id_config_materiau` est un hash tronqué à 8 caractères hexadécimaux (pas de détection de collision).
-- Tests : `uv run pytest tests/test_regen_stock.py` (CSV synthétique, une ligne par cas métier). Écritures atomiques (fichiers .tmp puis remplacement). Les exclusions de périmètre (branche, unité, type) ne comptent pas dans `rejet_total_max_pct`.
+- Tests : `uv run pytest tests/test_regen_stock.py` (CSV synthétique, une ligne par cas métier). Écriture des tables de stock en **une seule transaction** DuckDB : un échec laisse le stock précédent intact. Les exclusions de périmètre (branche, unité, type) ne comptent pas dans `rejet_total_max_pct`.
 - `abac-vect` sans `--stock` régénère le stock avec les mêmes réglages que la commande `sapeg-regen-stock` (`configs_regen.toml`, option `--toml-regen`) : le stock est identique quel que soit le point d'entrée.
-- Le moteur de calcul (`abac-vect`) ne lit que le stock du profil bois ; il recalcule son propre identifiant de matériau (classe + section) et ne lit ni `classe_estimee` ni `essence` du regen : à traiter côté moteur.
+- Le moteur de calcul (`abac-vect`) ne lit que le stock du profil bois ; il lit `classe_estimee` et `essence` (propagées jusqu'à la vue `abaque`), calcule par section distincte (classe, b, h) et rattache chaque article par `id_produit` ; sa propre clé `classe_b×h` n'est pas le hash `id_config_materiau` du regen.
 - La détection de catégories candidates n'existe que pour le profil bois (elle repose sur des indices propres au bois).
+- **Longueur récupérable dans le libellé** : au moins 3 produits (dont 103506, 103507 « lot de 4 ») ont la longueur à 0 en colonne mais « L.x m » dans le libellé ; la famille « tasseaux douglas 27x40 » disparaît entièrement (mère à longueur 0 + enfant rejeté pour incohérence).
+- **Seuils des garde-fous** (10 %, 5 %, 35 %) : choisis sans historique ; à comparer à un historique d'exports.
+- **Produits non couverts** : LVL et poutre en I (sans classe EN 338 / 14080), iroko et essences exotiques.
+- **Classe estimée** : C18 (non spécifié), GT24 (contrecollé) et D24 (chêne QP1) sont des règles métier de CAB. GT = bois massif reconstitué, dont les propriétés sont celles des lamelles (FNB, fiche produit n°7) : il reste à confirmer auprès du fabricant que les lamelles sont C24.
+- **Numéros de ligne** (`ligne_csv_source`) : décalés si des lignes mal formées ont été ignorées à la lecture.

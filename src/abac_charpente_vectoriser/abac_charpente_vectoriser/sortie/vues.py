@@ -1,21 +1,29 @@
 """
 sortie.vues
 ===========
-Vues de sortie : des requêtes SQL sur la vue ``abaque`` de la base DuckDB (voir ``base_duck``).
+Vues de sortie : des requêtes SQL sur la vue ``abaque`` de la base DuckDB (voir ``base_duck``), enregistrées
+**dans la base** sous le nom ``vue_<nom>`` (vues persistantes : elles se lisent sans relancer le calcul).
 
-Chaque vue est définie dans un fichier TOML externe (``configs_sortie_vect.toml``) et produit un CSV
-(séparateur ``;``, UTF-8 avec BOM pour Excel, booléens ``True``/``False``). Deux types :
+Chaque vue est définie dans un fichier TOML externe (``configs_sortie_vect.toml``). Un CSV n'est écrit que si
+la vue porte ``csv = true`` (séparateur ``;``, UTF-8 avec BOM pour Excel, booléens ``True``/``False``).
+Deux types :
 
-- ``agregation`` : longueur maximale admissible par groupe.
+- ``agregation`` : longueur maximale admissible par groupe (table ``vue_<nom>``, calculée à la création).
   Les champs ``groupby`` et ``colonnes`` sont déclarés dans le TOML.
   La vérification déterminante et le taux déterminant sont calculés automatiquement.
-- ``filtre``     : sélection de lignes + colonnes sans agrégation.
+- ``filtre``     : sélection de lignes + colonnes sans agrégation (vue SQL ``vue_<nom>``).
   Options : ``colonnes``, ``exclure_colonnes``, ``deduplicer``, ``trier_par``,
   ``cles_groupe`` + ``limite_par_groupe``.
 
 Les filtres (``[[vue.filtres]]``) s'appliquent avant l'agrégation ou la sélection (ET logique).
 Opérateurs : egal, different, inferieur, superieur, inferieur_egal, superieur_egal, contient, in.
 Un filtre sur une colonne absente est ignoré.
+
+Vues paramétrées : une vue SQL n'a pas de paramètre, mais DuckDB accepte les « macros de table », par exemple
+
+    CREATE MACRO portees(pente, ent) AS TABLE
+        SELECT * FROM abaque WHERE pente_deg = pente AND entraxe_m = ent AND verifie;
+    SELECT * FROM portees(30, 1.2);
 
 Usage standalone (après un calcul) :
     import duckdb
@@ -28,6 +36,7 @@ Usage standalone (après un calcul) :
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -150,20 +159,31 @@ def _lit(chemin: Path) -> str:
 # ── Vues ──────────────────────────────────────────────────────────────────────
 
 
+def _nom_vue(nom: str) -> str:
+    """Nom SQL de la vue : ``vue_<nom>`` (minuscules, caractères non alphanumériques remplacés par « _»)."""
+    return "vue_" + (re.sub(r"[^0-9a-z]+", "_", nom.lower()).strip("_") or "sans_nom")
+
+
+def _supprimer(con: duckdb.DuckDBPyConnection, nom: str) -> None:
+    """Supprime la vue ou la table ``nom`` si elle existe."""
+    con.execute(f"DROP VIEW IF EXISTS {_q(nom)}")
+    con.execute(f"DROP TABLE IF EXISTS {_q(nom)}")
+
+
 def _produire_filtre(
     con: duckdb.DuckDBPyConnection,
     types: dict[str, str],
     where: str,
-    params: list,
+    nom_vue: str,
     colonnes: list[str],
     trier_par: list[str],
     cles_groupe: list[str] | None,
     limite_par_groupe: int | None,
     exclure_colonnes: list[str] | None,
     deduplicer: bool,
-    chemin: Path,
+    chemin_csv: Path | None,
 ) -> int:
-    """Sélection de colonnes + tri, sans agrégation."""
+    """Vue SQL persistante ``nom_vue`` : sélection de colonnes + tri, sans agrégation. CSV si ``chemin_csv``."""
     cols = [c for c in colonnes if c in types] if colonnes else list(types)
     cols = [c for c in cols if c not in (exclure_colonnes or [])]
     tri = [c for c in trier_par if c in cols]
@@ -181,8 +201,14 @@ def _produire_filtre(
             f"SELECT * EXCLUDE (_rang) FROM (SELECT *, row_number() OVER (PARTITION BY {part} {over}) "
             f"AS _rang FROM ({base})) WHERE _rang <= {int(limite_par_groupe)}"
         )
-    requete = f"SELECT {_liste_export(types, cols)} FROM ({base}){ordre}"
-    return _ecrire_csv(con, requete, params, chemin)
+    _supprimer(con, nom_vue)
+    con.execute(f"CREATE VIEW {_q(nom_vue)} AS SELECT * FROM ({base}){ordre}")
+    n = int(con.execute(f"SELECT count(*) FROM {_q(nom_vue)}").fetchone()[0])
+    if chemin_csv is not None:
+        types_vue = {r[0]: r[1] for r in con.execute(f"DESCRIBE {_q(nom_vue)}").fetchall()}
+        requete = f"SELECT {_liste_export(types_vue, cols)} FROM {_q(nom_vue)}{ordre}"
+        _ecrire_csv(con, requete, [], chemin_csv)
+    return n
 
 
 def _produire_agregation(
@@ -193,9 +219,10 @@ def _produire_agregation(
     groupby: list[str],
     colonnes: list[str],
     trier_par: list[str],
-    chemin: Path,
+    nom_vue: str,
+    chemin: Path | None,
 ) -> int:
-    """Longueur maximale admissible par groupe, avec vérification déterminante.
+    """Longueur maximale admissible par groupe, avec vérification déterminante (table persistante ``nom_vue``).
 
     Pour chaque groupe défini par ``groupby``, trouve la ligne avec la plus grande ``longueur_m``
     où ``verifie`` est vrai ET qui précède le premier échec (par config × article) : une portée plus
@@ -242,7 +269,14 @@ def _produire_agregation(
         df_max = df_max[[c for c in colonnes if c in df_max.columns]]
     df_max = df_max.reset_index(drop=True)
 
-    renommer_cols_elu_els(df_max).to_csv(chemin, sep=";", index=False, encoding="utf-8-sig")
+    _supprimer(con, nom_vue)
+    con.register("_agregat", df_max)
+    try:
+        con.execute(f"CREATE TABLE {_q(nom_vue)} AS SELECT * FROM _agregat")
+    finally:
+        con.unregister("_agregat")
+    if chemin is not None:
+        renommer_cols_elu_els(df_max).to_csv(chemin, sep=";", index=False, encoding="utf-8-sig")
     return len(df_max)
 
 
@@ -259,8 +293,10 @@ def appliquer_vues_depuis_toml(
     con: duckdb.DuckDBPyConnection,
     chemin_toml: Path,
     chemin_sortie: Path,
-) -> dict[str, Path]:
-    """Applique toutes les vues définies dans le TOML et écrit les CSV.
+) -> dict[str, Path | None]:
+    """Crée les vues du TOML dans la base (``vue_<nom>``) et écrit les CSV des vues ``csv = true``.
+
+    Les anciennes vues ``vue_*`` de la base sont d'abord supprimées : la base reflète exactement le TOML.
 
     Parameters
     ----------
@@ -273,29 +309,43 @@ def appliquer_vues_depuis_toml(
 
     Returns
     -------
-    dict[str, Path]
-        ``{nom_vue: chemin_csv}`` pour chaque vue produite.
+    dict[str, Path | None]
+        ``{nom_vue_sql: chemin_csv}`` ; ``None`` si la vue n'a pas de CSV.
     """
     from loguru import logger
 
     vues: list[dict] = _lire_toml(chemin_toml).get("vue", [])
     chemin_sortie.mkdir(parents=True, exist_ok=True)
+
+    # La base reflète exactement le TOML : on retire les vues vue_* précédentes
+    for (nom_ancien,) in con.execute(
+        "SELECT view_name FROM duckdb_views() WHERE NOT internal AND view_name LIKE 'vue\\_%' ESCAPE '\\'"
+    ).fetchall():
+        con.execute(f"DROP VIEW IF EXISTS {_q(nom_ancien)}")
+    for (nom_ancien,) in con.execute(
+        "SELECT table_name FROM duckdb_tables() WHERE table_name LIKE 'vue\\_%' ESCAPE '\\'"
+    ).fetchall():
+        con.execute(f"DROP TABLE IF EXISTS {_q(nom_ancien)}")
+
     types: dict[str, str] = {r[0]: r[1] for r in con.execute("DESCRIBE abaque").fetchall()}
 
-    produits: dict[str, Path] = {}
+    produits: dict[str, Path | None] = {}
     for vue in vues:
         nom: str = vue.get("nom", "sans_nom")
         type_vue: str = vue.get("type", "filtre")
-        fichier: str = vue.get("fichier_sortie", f"{nom}.csv")
-        logger.info(f"Vue '{nom}' ({type_vue}) → {fichier}")
+        nom_vue: str = _nom_vue(nom)
+        veut_csv: bool = bool(vue.get("csv", False))
+        chemin_csv: Path | None = (
+            chemin_sortie / vue.get("fichier_sortie", f"{nom}.csv") if veut_csv else None
+        )
+        logger.info(f"Vue '{nom}' ({type_vue}) → {nom_vue}" + (f" + {chemin_csv.name}" if chemin_csv else ""))
 
-        where, params = _clause_where(types, vue.get("filtres", []))
-        n_ap = con.execute(f"SELECT count(*) FROM abaque {where}", params).fetchone()[0]
+        where, _ = _clause_where(types, vue.get("filtres", []))
+        n_ap = con.execute(f"SELECT count(*) FROM abaque {where}").fetchone()[0]
         if n_ap == 0:
-            logger.warning(f"  Vue '{nom}' : aucune ligne après filtres — fichier non produit")
+            logger.warning(f"  Vue '{nom}' : aucune ligne après filtres — vue non créée")
             continue
 
-        chemin_csv: Path = chemin_sortie / fichier
         if type_vue == "agregation":
             groupby: list[str] = vue.get("groupby", [])
             if not groupby:
@@ -303,19 +353,19 @@ def appliquer_vues_depuis_toml(
                     f"Vue '{nom}' de type 'agregation' : le champ 'groupby' est obligatoire dans le TOML."
                 )
             n = _produire_agregation(
-                con, types, where, params, groupby, vue.get("colonnes", []),
-                vue.get("trier_par", []), chemin_csv,
+                con, types, where, [], groupby, vue.get("colonnes", []),
+                vue.get("trier_par", []), nom_vue, chemin_csv,
             )
         elif type_vue == "filtre":
             n = _produire_filtre(
-                con, types, where, params, vue.get("colonnes", []), vue.get("trier_par", []),
+                con, types, where, nom_vue, vue.get("colonnes", []), vue.get("trier_par", []),
                 vue.get("cles_groupe", []), vue.get("limite_par_groupe"),
                 vue.get("exclure_colonnes", []), vue.get("deduplicer", False), chemin_csv,
             )
         else:
             raise ValueError(f"Type de vue inconnu : '{type_vue}'. Disponibles : agregation, filtre")
 
-        logger.info(f"  → {n} lignes écrites dans {chemin_csv}")
-        produits[nom] = chemin_csv
+        logger.info(f"  → {n} lignes" + (f", CSV : {chemin_csv}" if chemin_csv else " (pas de CSV)"))
+        produits[nom_vue] = chemin_csv
 
     return produits

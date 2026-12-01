@@ -34,6 +34,12 @@ Valeurs rationalisées pour bâtiments courants (reproduites dans `donnees/limit
 | Plancher | Éléments struct. — cloisons/plafonds fragiles | $L/300$ | $L/250$ | $L/500$ *(L ≤ 5 m)* |
 | Plancher | Éléments struct. — cloisons/plafonds non fragiles | $L/300$ | $L/250$ | $L/350$ |
 
+> **Écarts entre ce tableau et `limites_fleche_ec5.csv`** : le CSV reproduit les valeurs du logiciel MD Bat (« Poutr M »), pas
+> exactement le Tableau 10 du CODIFAB. Différences : `Wnet,fin` = L/200 (CSV) contre L/250 (CODIFAB) pour les planchers ;
+> chevron : `Winst,Q` **désactivé** (CSV) contre L/300 (CODIFAB), `Wnet,fin` L/150 et `W2` L/200 (CSV) ; solive de plancher :
+> `W2` = L/350 (CSV `plancher_courant`), 400 imposé par `configs_calcul_vect.toml`, 500 pour un plafond fragile (CODIFAB, L ≤ 5 m).
+> Ces choix sont à confirmer avant diffusion des résultats.
+
 ---
 
 ## 3. Incohérences identifiées et état de correction
@@ -140,18 +146,42 @@ Pour $k_{def} = 0{,}6$ et $G = Q$ : surdimensionnement de **+23 %** sur la part 
 
 ---
 
-## 6. Cas de référence — Validation
+## 6. Cas de référence — Validation (rejoué en décembre 2026)
 
-**Configuration :** PanneDeversee, b=100 mm, h=320 mm, L=5 m, α=45°, entraxe=1,2 m, GL28h,
-g=0,40 kN/m², g2=0,17 kN/m², s=0,36 kN/m², classe de service 1.
+**Configuration (logiciel MD Bat, capture `resultats/comparatif/Temoin Panne devers.png`) :** panne déversée GL28h, b = 100 mm,
+h = 320 mm, L = 5 m, α = 45°, entraxe 1,2 m, g = 0,40 kN/m², g2 = 0,17 kN/m², neige 0,36 kN/m² **appliquée sans μ₁**, classe de
+service 1. Dans le pipeline, la même charge de neige s'obtient avec `s_k_kNm2 = 0,9` (μ₁(45°) = 0,4). Limite second œuvre L/500.
 
-| Vérification | Logiciel référence | Pipeline (après corrections) |
-|---|---|---|
-| ELU FlexionDouble | 35 % ✓ | ~35 % ✓ |
-| ELU Cisaillement | 6 % ✓ | ~6 % ✓ |
-| ELU Déversement | 9 % ✓ | ~9 % ✓ |
-| ELS FlecheSecondOeuvre | **167 % ✗** | ~167 % |
+| Grandeur | MD Bat | Pipeline | Écart |
+|---|---|---|---|
+| Charge de neige S | 0,3055 kN/m | 0,3055 kN/m | 0 |
+| σ_m,y (retombée) | 1,667 MPa | 1,662 MPa | −0,3 % |
+| σ_m,z (rampant) | 5,335 MPa | 5,317 MPa | −0,3 % |
+| Cisaillement τ | 0,151 MPa | 0,224 MPa | +48 % (MD Bat n'applique pas `k_cr`) |
+| f_m,d | 18,40 MPa | 20,16 MPa | −9 % (écart **non expliqué**, MD Bat plus prudent) |
+| Winst,Q | 5,8 mm | verticale 4,1 / résultante 5,3 | −30 % / −9 % |
+| Wnet,fin | 24,5 mm | verticale 17,1 / résultante 22,1 | −30 % / −10 % |
+| W2 | 16,7 mm (167 %) | verticale 11,7 / résultante 15,1 | −30 % / −10 % |
+
+**Conclusion** : les charges et leur décomposition sont validées (contraintes à 0,3 % près). Les flèches du pipeline, prises en
+composante verticale, sont **30 % plus faibles** que celles de MD Bat ; leur résultante vectorielle est à **−10 %**.
 
 ---
 
-*Document généré le 2026-04-10. Source : CODIFAB N°1951 rev4, 10/03/2022.*
+## 7. Critères de flèche par axe — décision à prendre
+
+MD Bat compare la **résultante vectorielle** des flèches des deux axes à la limite. L'EC5 §7.2 parle de flèches **verticales** :
+le pipeline calcule donc la composante verticale (flèche « combinée », `w_*`). Pour ne pas être 30 % moins prudent que MD Bat,
+il compare **en plus** chaque axe (`w_*_y`, `w_*_z`) à la limite complète.
+
+Effet mesuré sur les résultats (panne déversée, stock actuel) :
+
+- 413 110 lignes (6,9 % des échecs de panne) échouent **uniquement** à cause des critères par axe ;
+- portée maximale à 30–45° réduite de 0,75 à 1,25 m (ex. 45° : 7,25 m avec les critères par axe, 8,0 m sans).
+
+Ce choix n'est pas normatif. Options : conserver les critères par axe (avec une option explicite dans la TOML et la mention
+dans le questionnaire), ou revenir à la résultante comme MD Bat, ou à la seule composante verticale (moins prudent).
+
+---
+
+*Document initial généré le 2026-04-10 — source : CODIFAB N°1951 rev4, 10/03/2022. Sections 6 et 7 : décembre 2026.*

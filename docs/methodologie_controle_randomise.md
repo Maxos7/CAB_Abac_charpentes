@@ -1,12 +1,14 @@
 # Méthodologie — Contrôle randomisé des sorties ABAC
 
+> **Mise à jour décembre 2026** : le calcul n'écrit plus `abaque_complet_global.csv` par défaut (plusieurs dizaines de Go). Les données de contrôle se lisent dans la vue `abaque` de `resultats/abaque.duckdb` (ou via `abac-vect --export-complet` pour un CSV complet, très volumineux), et les colonnes sont décrites dans [COLONNES_ABAQUE.md](COLONNES_ABAQUE.md). Les ordres de grandeur ci-dessous (≈ 11 000 lignes × 105 colonnes) datent de l'ancienne configuration ; la base actuelle contient plusieurs millions de lignes (18 M avec les articles). Pour Power Query, privilégier une vue filtrée (ex. `abaque_questionnaire.csv`) ou une requête DuckDB.
+
 Document méthodologique du projet **CAB_Abac_Charpentes**. Décrit la démarche de Vérification & Validation (V&V) des sorties du pipeline `abac-vect` par comparaison à un corpus de valeurs de référence tabulées, avec échantillonnage randomisé conforme aux normes internationales.
 
 ---
 
 ## 1. Contexte
 
-Le pipeline `abac-vect` produit [abaque_complet_global.csv](../resultats/abaque_complet_global.csv) — environ 11 584 lignes × 105 colonnes — rassemblant l'ensemble des vérifications Eurocode 5 vectorisées :
+Le pipeline `abac-vect` produit `abaque_complet_global.csv` — environ 11 584 lignes × 105 colonnes — rassemblant l'ensemble des vérifications Eurocode 5 vectorisées :
 
 - **ELU** : flexion §6.1.6, cisaillement §6.1.7, flambement §6.3.2, déversement §6.3.3, compression oblique (Hankinson), flexion composée.
 - **ELS** : flèches instantanée, finale, nette de fluage, court terme.
@@ -83,7 +85,7 @@ Il est donc impossible de tirer aléatoirement 200 lignes de l'abaque et d'obten
 
 **Objectif** : sur les configurations documentées dans la table de référence, ABAC doit restituer les mêmes sorties, à une tolérance définie.
 
-**Nature** : déterministe, non randomisé. Chaque ligne de la table de référence est rapprochée de la ligne correspondante de [abaque_complet_global.csv](../resultats/abaque_complet_global.csv) par jointure sur les variables d'entrée.
+**Nature** : déterministe, non randomisé. Chaque ligne de la table de référence est rapprochée de la ligne correspondante de `abaque_complet_global.csv` par jointure sur les variables d'entrée.
 
 **Métriques par ligne** (ASME V&V 10.3) :
 

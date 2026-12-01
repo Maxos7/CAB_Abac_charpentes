@@ -116,6 +116,12 @@ class ConfigCalculVect(BaseModel):
         Longueur(s) d'appui en mm pour la vérification à l'appui (EC5 §6.1.5).
     k_c90:
         Facteur d'appui k_c90 (EC5 §6.1.5(4)). Scalaire ou multi-valué.
+    marge_longueur_article_mm:
+        Marge ajoutée à la portée pour juger si un article est assez long : l'article doit mesurer au
+        moins ``portée + marge``. ``None`` (défaut) → ``2 × longueur_appui_mm`` (un appui à chaque
+        extrémité). Sert à ne pas dépendre de la façon dont l'utilisateur lit « portée entre appuis » :
+        une portée saisie trop courte ne doit pas faire proposer un article trop court. Un article
+        trop court est marqué ``longueur_dépassée``.
     double_flexion:
         Si True, active les vérifications de double flexion (ELU §6.1.6 + ELS).
         Automatiquement forcé à True pour PanneAplombVect.
@@ -173,6 +179,7 @@ class ConfigCalculVect(BaseModel):
 
     longueur_appui_mm: float | list[float] = 50.0
     k_c90: float | list[float] = 1.0
+    marge_longueur_article_mm: float | None = Field(default=None, ge=0.0)
 
     double_flexion: bool = False
     fleches_double: bool = False

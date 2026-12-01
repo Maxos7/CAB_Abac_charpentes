@@ -1,6 +1,8 @@
 # Propriétés caractéristiques du bois — massif C : EN 338:2016 ; feuillus D : EN 338:2016 (E_0,05 ≈ 0,84 E_mean) ;
-# lamellé-collé GL24h : EN 14080:2013 Tab. 5 (f_v 3,5 ; E 11500/9600 ; ρ_k 385). Autres GL / GT : valeurs EN 1194 anciennes — NON RECOUPÉES
-# (GT18/GT24 : valeurs et famille à confirmer avec le fournisseur). D30 à D70 retirées : f_v non vérifiées (à rétablir depuis EN 338:2016 si besoin)
+# lamellé-collé GL24h : EN 14080:2013 Tab. 5 (f_v 3,5 ; E 11500/9600 ; ρ_k 385) ; GL28h : f_v 3,5 (recoupé avec le cas témoin MD Bat). Autres GL / GT : valeurs EN 1194 anciennes — NON RECOUPÉES
+# GT18/GT24 = bois massif reconstitué (BMR, contrecollé, duo/trio) : classes qui correspondent directement aux classes C18/C24 des
+# lamelles ; résistance, rigidité et masse volumique = celles des lamelles (FNB, fiche produit n°7, mai 2018, NF EN 14080). Valeurs = C18/C24.
+# D30 à D70 retirées : f_v non vérifiées (à rétablir depuis EN 338:2016 si besoin)
 # ρ_k des GL/GT sert aussi au poids propre via le rapport ρ_mean/ρ_k de params_ec5.csv
 # Colonnes : classe;famille;f_m_k_MPa;f_v_k_MPa;f_c90_k_MPa;f_t0_k_MPa;f_c0_k_MPa;f_t90_k_MPa;E_0_mean_MPa;E_0_05_MPa;rho_k_kgm3
 # f_t90_k : 0.4 MPa pour résineux (C/GL/GT), 0.6 MPa pour feuillus (D) — EN 338:2016
@@ -17,12 +19,12 @@ C40;bois_massif;40;4.0;2.9;24;26;0.4;14000;9400;420
 D18;bois_massif;18;3.4;7.5;11;18;0.6;9500;8000;475
 D24;bois_massif;24;4.0;7.8;14;21;0.6;10000;8500;485
 GL24h;bois_lamelle_colle;24;3.5;2.5;16.5;24;0.4;11500;9600;385
-GL28h;bois_lamelle_colle;28;3.2;2.5;19.5;26.5;0.4;12600;10200;380
+GL28h;bois_lamelle_colle;28;3.5;2.5;19.5;26.5;0.4;12600;10200;380
 GL32h;bois_lamelle_colle;32;3.6;2.5;22.5;29;0.4;13700;11100;430
 GL36h;bois_lamelle_colle;36;4.0;2.5;26;31;0.4;14700;12600;450
 GL24c;bois_lamelle_colle;24;2.7;2.5;14;21;0.4;11500;9400;355
 GL28c;bois_lamelle_colle;28;3.2;2.5;16.5;24;0.4;12500;10200;380
 GL32c;bois_lamelle_colle;32;3.6;2.5;19.5;26.5;0.4;13500;11100;410
 GL36c;bois_lamelle_colle;36;4.0;2.5;22.5;29;0.4;14500;12600;450
-GT18;bois_reconstitue;18;1.8;2.2;11;18;0.4;9000;6000;320
-GT24;bois_reconstitue;24;2.5;2.5;14;21;0.4;11000;7400;350
+GT18;bois_massif_reconstitue;18;3.4;2.2;11;18;0.4;9000;6000;320
+GT24;bois_massif_reconstitue;24;4.0;2.5;14;21;0.4;11000;7400;350
