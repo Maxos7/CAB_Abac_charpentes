@@ -22,7 +22,6 @@ from abac_charpente_vectoriser.pipeline.p1_charges import (
 from abac_charpente_vectoriser.pipeline.p2_combinaison import construire_espace
 from abac_charpente_vectoriser.pipeline.p3_elu import verifier_elu
 from abac_charpente_vectoriser.pipeline.p4_els import verifier_els
-from abac_charpente_vectoriser.pipeline.p5_synthese import synthetiser
 from abac_charpente_vectoriser.types_poutre import TYPES_POUTRE
 
 
@@ -118,24 +117,6 @@ def test_fleche_finale_panne_neige_psi2_nul():
     S = ch["s_kNm"]
     attendu = _w(G, 4.0, E, I) * (1 + kd) + _w(S, 4.0, E, I)
     assert float(val["w_fin_brut"][0, 0]) == pytest.approx(attendu, rel=1e-6)
-
-
-# ── Synthèse : portée max = avant le premier échec ───────────────────────────
-def test_portee_max_avant_premier_echec():
-    """Un taux non monotone (OK, échec, OK) ne doit pas valider la portée finale."""
-    L = np.array([2.0, 3.0, 4.0, 5.0])
-    taux = {"x": np.array([[0.5], [0.8], [1.2], [0.9]])}
-    mat = _c24(50, 150)
-    cfg = ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive")
-    res = synthetiser(L, taux, {}, [mat], cfg)
-    assert res[0].longueur_max_admissible_m == 3.0
-
-
-def test_portee_max_aucune_portee_admissible():
-    L = np.array([2.0, 3.0])
-    taux = {"x": np.array([[1.5], [2.0]])}
-    cfg = ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive")
-    assert synthetiser(L, taux, {}, [_c24(50, 150)], cfg)[0].longueur_max_admissible_m is None
 
 
 # ── Tables normatives ─────────────────────────────────────────────────────────

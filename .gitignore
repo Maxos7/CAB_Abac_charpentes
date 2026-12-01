@@ -11,9 +11,6 @@ __pycache__/
 
 .python-version
 
-# UV
-uv.lock
-
 # Environments
 .env
 .envrc

@@ -22,7 +22,7 @@ flowchart TD
         P1 --> P2["p2 : espace tenseur (n_L, n_C, n_M)\nM_d, V_d, N_d, résistances, k_crit, k_c, limites ELS"]
         P2 --> P3["p3 : vérifications ELU → taux max par (L, matériau)"]
         P2 --> P4["p4 : vérifications ELS → taux max par (L, matériau)"]
-        P3 & P4 --> P5["p5 : synthèse ; construire_df_complet"]
+        P3 & P4 --> P5["construire_resultats\n(taux global, verifie)"]
     end
 
     BOUCLE -->|"écriture par blocs de 50 combinaisons"| DB[("resultats/abaque.duckdb\nconfigs · sections · articles\nperimetres · resultats")]
@@ -168,8 +168,8 @@ Limites (`donnees/limites_fleche_ec5.csv`, source MD Bat / CODIFAB 1951, surchar
 
 ## 7. Synthèse et longueur commerciale
 
-- **p5** : taux global par (longueur, matériau) = maximum de tous les taux ELU et ELS. Portée maximale admissible = dernière portée
-  **avant le premier échec** (une portée plus longue qui repasse sous 1,0 n'est pas validée).
+- **Taux global** par (section, longueur) = maximum de tous les taux ELU et ELS (`construire_resultats`). `verifie = taux_global ≤ 1,0`.
+- **Portée maximale admissible** (vues de type `agregation`) = dernière portée **avant le premier échec** (une portée plus longue qui repasse sous 1,0 n'est pas validée).
 - **Longueur commerciale** (vue `abaque`) : un article est refusé (`verifie = False`, `verifie_raison = longueur_dépassée`) si
   `longueur_m + marge > longueur_max_article_m`. La marge vaut `2 × longueur_appui_mm` par défaut (`marge_longueur_article_mm`) :
   l'article doit couvrir la portée **et** les appuis, quelle que soit la façon dont l'utilisateur lit « portée entre appuis ».
@@ -187,7 +187,6 @@ Limites (`donnees/limites_fleche_ec5.csv`, source MD Bat / CODIFAB 1951, surchar
 | `resultats/abaque_questionnaire.csv` | seule vue exportée en CSV (`csv = true`) : lignes vérifiées, pour la comparaison avec le questionnaire |
 | vue `vue_verification_calcul` | toutes les portées par section × config, sans doublon d'article ; **dans la base seulement** (pas de CSV) |
 | `--export-complet` | `abaque_complet_global.csv` : toute la vue en CSV (plusieurs dizaines de Go) |
-| `--tenseurs` | `tenseurs.duckdb` : taux par matériau (`FLOAT[]`), pour analyses avancées |
 
 `abac-vect --vues-seulement` régénère les CSV de vues depuis une base existante, sans recalcul (utile pour ajuster
 `configs_sortie_vect.toml` ou les poids de l'indice). Le fichier `.duckdb` ne peut être ouvert que par un processus à la fois pendant l'écriture.
@@ -230,14 +229,14 @@ Détail des fonctions : docstrings des modules (`src/abac_charpente_vectoriser/a
 | `ec0/combinaisons.py` | combinaisons ELU / ELS et durées de charge |
 | `ec1/neige.py`, `ec1/vent.py` | charges de neige (μ₁) et de vent (c_pe) |
 | `ec5/proprietes.py` | `k_mod`, `k_def`, `γ_M`, résistances de calcul, `k_crit`, `k_c` |
-| `pipeline/p1_charges.py` … `p5_synthese.py` | charges, espace tenseur (`espace.py`, `p2_combinaison.py`), ELU, ELS, synthèse |
+| `pipeline/p1_charges.py` … `p4_els.py` | charges, espace tenseur (`espace.py`, `p2_combinaison.py`), vérifications ELU, vérifications ELS |
 | `protocoles/` | interfaces abstraites : `TypePoutreVect`, `VerificationELU`, `VerificationELS`, `ResultatVerification` |
 | `types_poutre/` | `SoliveVect`, `SommierVect`, `ChevronVect`, `PanneDeverseeVect`, `PanneAplombVect` |
 | `verifications/ec5/` | une classe par vérification (flexion, tranchant, appui, déversement, flambement, effort normal, combinées, compression oblique, flèches) ; registres `VERIFICATIONS_ELU` / `VERIFICATIONS_ELS` |
-| `sortie/abaque_complet.py` | `construire_df_complet` (DataFrame d'une combinaison) |
+| `sortie/abaque_complet.py` | `construire_resultats` (résultats d'une combinaison), `ligne_config` (ses paramètres) |
 | `sortie/base_duck.py` | `BaseAbaque` (écriture par blocs), `creer_vue_abaque` (vue SQL, indice de classement) |
 | `sortie/vues.py` | vues CSV en SQL ; `exporter_abaque_csv` |
-| `sortie/tenseur_duck.py` | `TenseurDuck` : tenseurs de taux (option `--tenseurs`) |
+| `outils.py`, `sortie/sql.py` | `lire_toml`, `scalaire` ; helpers SQL partagés |
 | `donnees/` | tables normatives CSV (section 9) |
 | `sapeg_regen_stock/` | paquet séparé : ingestion de l'export SAPEG ([REGEN_STOCK.md](REGEN_STOCK.md)) ; aucun import depuis `abac_charpente_vectoriser` |
 

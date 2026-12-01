@@ -31,45 +31,46 @@ Exemple (lecture seule, après un calcul) :
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import duckdb
 import numpy as np
 import pandas as pd
 
-from .abaque_complet import COLS_CONFIG, COLS_MATERIAU
+from .abaque_complet import COLS_CONFIG
+from .sql import litteral as _lit
+from .sql import q as _q
 
 
 class BaseVerrouillee(RuntimeError):
     """La base est ouverte par un autre processus (éditeur SQL, autre calcul…)."""
 
 
-def _q(nom: str) -> str:
-    """Identifiant SQL entre guillemets."""
-    return '"' + nom.replace('"', '""') + '"'
-
-
-def _lit(valeur: str) -> str:
-    """Littéral texte SQL."""
-    return "'" + str(valeur).replace("'", "''") + "'"
+_MSG_VERROU = (
+    "Un autre programme la tient ouverte (souvent l'éditeur SQL de VSCodium : ATTACH). "
+    "Détachez-la (DETACH <alias>) ou fermez l'éditeur, puis relancez."
+)
 
 
 class BaseAbaque:
-    """Écrit les résultats par blocs dans un fichier DuckDB recréé à chaque exécution."""
+    """Écrit les résultats par blocs dans ``<base>.tmp``, qui remplace la base SEULEMENT si le calcul réussit.
+
+    Une exécution qui échoue (config invalide, Ctrl+C, mémoire…) laisse donc la dernière base valide intacte.
+    Appeler ``valider()`` en cas de succès, ``abandonner()`` sinon.
+    """
 
     def __init__(self, chemin: Path, taille_bloc: int = 50) -> None:
         self.chemin = Path(chemin)
         self.chemin.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            for f in (self.chemin, self.chemin.with_name(self.chemin.name + ".wal")):
-                f.unlink(missing_ok=True)  # un .duckdb ne rétrécit pas : on repart d'un fichier neuf
-            self.con = duckdb.connect(str(self.chemin))
-        except (PermissionError, duckdb.IOException) as e:
-            raise BaseVerrouillee(
-                f"Base verrouillée : {self.chemin}\n"
-                "Un autre programme la tient ouverte (souvent l'éditeur SQL de "
-                "VSCodium : ATTACH). Détachez-la (DETACH <alias>) ou fermez l'éditeur, puis relancez."
-            ) from e
+        self._tmp = self.chemin.with_name(self.chemin.name + ".tmp")
+        if self.chemin.exists():
+            try:  # remplacer une base tenue ouverte échoue toujours : on le sait AVANT le calcul
+                open(self.chemin, "r+b").close()
+            except PermissionError as e:
+                raise BaseVerrouillee(f"Base verrouillée : {self.chemin}\n{_MSG_VERROU}") from e
+        self._effacer_tmp()
+        self.con = duckdb.connect(str(self._tmp))
         self._taille_bloc = taille_bloc
         self._configs: list[dict] = []
         self._resultats: list[pd.DataFrame] = []
@@ -90,16 +91,16 @@ class BaseAbaque:
             self.con.unregister("_bloc")
 
     def ajouter_combinaison(
-        self, df_combo: pd.DataFrame, ids_section: np.ndarray, id_config_base: str
+        self, resultats: pd.DataFrame, config: dict, id_config_base: str
     ) -> None:
-        """Enregistre une combinaison : ses paramètres (``configs``) et ses résultats (``resultats``)."""
-        ligne = df_combo.iloc[0]
-        self._configs.append({**{c: ligne[c] for c in COLS_CONFIG}, "id_config_base": id_config_base})
+        """Enregistre une combinaison : ses paramètres (``configs``) et ses résultats (``resultats``).
 
-        res = df_combo.drop(columns=[c for c in (*COLS_CONFIG, *COLS_MATERIAU) if c in df_combo.columns])
-        res = res.drop(columns="_idx_mat")
-        res.insert(0, "id_section", np.asarray(ids_section)[df_combo["_idx_mat"].to_numpy()])
-        res.insert(0, "id_config_calcul", ligne["id_config_calcul"])
+        ``resultats`` vient de ``construire_resultats`` (colonne ``id_section`` comprise), ``config`` de
+        ``ligne_config`` (clés = ``COLS_CONFIG``).
+        """
+        self._configs.append({**config, "id_config_base": id_config_base})
+        res = resultats.copy()
+        res.insert(0, "id_config_calcul", config["id_config_calcul"])
         self._resultats.append(res)
         if len(self._resultats) >= self._taille_bloc:
             self.vider()
@@ -152,9 +153,29 @@ class BaseAbaque:
             ),
         )
 
-    def fermer(self) -> None:
+    def _effacer_tmp(self) -> None:
+        for f in (self._tmp, self._tmp.with_name(self._tmp.name + ".wal")):
+            f.unlink(missing_ok=True)
+
+    def valider(self) -> None:
+        """Calcul réussi : ferme la base et remplace l'ancienne par la nouvelle."""
         self.vider()
         self.con.close()
+        try:
+            os.replace(self._tmp, self.chemin)
+        except PermissionError as e:  # la base a été ouverte pendant le calcul : on garde le résultat
+            raise BaseVerrouillee(
+                f"Base verrouillée : {self.chemin}\n{_MSG_VERROU}\n"
+                f"Les résultats complets sont conservés dans {self._tmp} : renommez-le une fois la base libérée."
+            ) from e
+        self.chemin.with_name(self.chemin.name + ".wal").unlink(missing_ok=True)  # reste d'un ancien calcul
+
+    def abandonner(self) -> None:
+        """Calcul échoué : supprime la base temporaire ; la dernière base valide n'est pas touchée."""
+        try:
+            self.con.close()
+        finally:
+            self._effacer_tmp()
 
 
 # ── vue « abaque » ──────────────────────────────────────────────────────────────────────────────
@@ -180,7 +201,7 @@ def creer_vue_abaque(con: duckdb.DuckDBPyConnection, config_indice: dict | None 
     # façon dont l'utilisateur lit « portée entre appuis »)
     dep = (
         "(a.longueur_max_article_m IS NOT NULL "
-        'AND r.longueur_m + c."marge_longueur_article_m" > a.longueur_max_article_m)'
+        'AND r.longueur_m + c."marge_longueur_article_m" > a.longueur_max_article_m + 1e-9)'
     )
     sel = [f"c.{_q(c)}" for c in COLS_CONFIG] + [f"c.{_q(c)}" for c in cfg_cols]
     sel += [

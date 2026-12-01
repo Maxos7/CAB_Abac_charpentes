@@ -1,45 +1,29 @@
 """
 moteur_vect
 ===========
-Point d'entrée du pipeline de calcul EC5 vectorisé.
+Point d'entrée du pipeline de calcul EC5 vectorisé (``abac-vect``).
 
-Orchestration complète :
-1. Régénération du stock via ``sapeg_regen_stock`` (sauf si ``--stock`` direct fourni)
-2. Lecture du fichier TOML externe (chemin passé en argument)
-3. Chargement des matériaux depuis le CSV stock enrichi
-4. Pour chaque ``[[config_calcul]]`` du TOML :
-   a. Développement du produit cartésien des paramètres multi-valués
-   b. Filtrage des matériaux
-   c. Génération des combinaisons EC0
-   d. Pour chaque combinaison de paramètres scalaires :
-      - Construction de l'espace tenseur (p2_combinaison)
-      - Vérifications ELU (p3_elu) + ELS (p4_els)
-      - Synthèse (p5_synthese)
-   e. Export CSV (synthétique + complet + réduit)
-5. Optionnel : sauvegarde zarr + enregistrement DuckDB
+Déroulement de ``run`` :
+1. Stock : régénéré par ``sapeg_regen_stock`` dans sa base ``<sortie>/stock.duckdb`` puis lu par la vue
+   du filtre demandé (``--filtre``), ou fourni directement en CSV (``--stock``, sans régénération)
+2. Chargement des matériaux ; regroupement en **sections distinctes** (le calcul ne dépend que de la section)
+3. Pour chaque ``[[config_calcul]]`` du TOML, puis chaque combinaison du produit cartésien des paramètres
+   multi-valués : combinaisons EC0 → charges (p1) → espace tenseur (p2) → vérifications ELU (p3) et ELS (p4)
+4. Résultats écrits par blocs dans ``<sortie>/abaque.duckdb`` ; vue ``abaque`` (longueur max des articles,
+   indice de classement) puis vues de sortie du TOML (CSV seulement pour celles qui portent ``csv = true``)
 
-Résolution du stock (par ordre de priorité) :
-    1. ``chemin_stock`` fourni directement → utilisé tel quel (sans régénération)
-    2. ``chemin_source`` (répertoire) → ``sapeg_regen_stock`` auto-détecte
-       ``ALL_PRODUIT_*.csv`` et génère ``<sortie>/stock_enrichi.csv``
-    3. Par défaut : ``chemin_source = Path(".")`` (répertoire courant)
+Le fichier TOML est **externe** au package ; il peut contenir plusieurs sections ``[[config_calcul]]``,
+chacune indépendante avec ses propres filtres et paramètres.
 
-Le fichier TOML est **externe** au package. Il peut contenir plusieurs sections
-``[[config_calcul]]``, chacune indépendante avec ses propres filtres et paramètres.
-
-Usage CLI (stock auto-régénéré depuis le répertoire courant) :
-    abac-vect --toml configs_calcul_vect.toml
-
-Usage CLI (répertoire source explicite) :
-    abac-vect --toml configs_calcul_vect.toml --source /chemin/vers/ALL_PRODUIT/
-
-Usage CLI (fichier stock direct, sans régénération) :
-    abac-vect --toml configs_calcul_vect.toml --stock stock_enrichi.csv
+Usage CLI :
+    abac-vect --toml-calcul configs_calcul_vect.toml                     # stock régénéré depuis le répertoire courant
+    abac-vect --toml-calcul configs_calcul_vect.toml --source /dossier   # export SAPEG ailleurs
+    abac-vect --toml-calcul configs_calcul_vect.toml --stock stock.csv   # CSV direct, sans régénération
+    abac-vect --vues-seulement                                          # régénère les vues sans recalcul
 
 Usage Python :
     from abac_charpente_vectoriser.moteur_vect import run
     run(chemin_toml=Path("configs_calcul_vect.toml"))
-    run(chemin_toml=Path("configs_calcul_vect.toml"), chemin_stock=Path("mon_stock.csv"))
 """
 
 from __future__ import annotations
@@ -55,15 +39,15 @@ import pandas as pd
 from .chargeur.depuis_csv import charger_depuis_dataframe
 from .chargeur.filtre import appliquer_filtres
 from .ec0.combinaisons import generer_combinaisons
-from .modeles.config_calcul import ConfigCalculVect, RegleFiltre
+from .modeles.config_calcul import ConfigCalculVect
 from .modeles.config_materiau import ConfigMatériauVect
+from .outils import lire_toml, scalaire
 from .pipeline.p1_charges import calculer_charges_caracteristiques
 from .pipeline.p2_combinaison import construire_espace
 from .pipeline.p3_elu import verifier_elu
 from .pipeline.p4_els import verifier_els
-from .pipeline.p5_synthese import ResultatPortee, synthetiser
-from .sortie.abaque_complet import construire_df_complet
-from .sortie.base_duck import BaseAbaque, creer_vue_abaque
+from .sortie.abaque_complet import construire_resultats, ligne_config
+from .sortie.base_duck import BaseAbaque, BaseVerrouillee, creer_vue_abaque
 from .sortie.vues import appliquer_vues_depuis_toml, exporter_abaque_csv
 from .types_poutre import TYPES_POUTRE
 
@@ -80,7 +64,6 @@ def _configurer_loguru(verbose: bool) -> None:
         Si True, active le niveau DEBUG (détail des calculs par combo).
         Si False, niveau INFO (progression générale du pipeline).
     """
-    import sys
     from loguru import logger
 
     logger.remove()
@@ -206,20 +189,6 @@ def _longueurs_max_articles(
     return [None] * len(materiaux)
 
 
-def _lire_toml(chemin_toml: Path) -> dict:
-    """Lit un fichier TOML et retourne son contenu sous forme de dictionnaire."""
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib  # type: ignore[no-redef]
-
-    with open(chemin_toml, "rb") as f:
-        return tomllib.load(f)
-
-
 def _developper_produit_cartesien(config_dict: dict) -> list[dict]:
     """Développe les champs multi-valués en produit cartésien de configs scalaires.
 
@@ -335,8 +304,11 @@ def _regenerer_stock(
         table = sapeg_regen_stock.table_article(reglages.profils[0].nom)
         logger.info(f"Stock enrichi : table {table}")
 
-    stock: pd.DataFrame = sapeg_regen_stock.lire_table(base, table)
-    historique: pd.DataFrame = sapeg_regen_stock.lire_table(base, "execution")
+    try:
+        stock: pd.DataFrame = sapeg_regen_stock.lire_table(base, table)
+        historique: pd.DataFrame = sapeg_regen_stock.lire_table(base, "execution")
+    except sapeg_regen_stock.BaseVerrouillee as e:
+        raise BaseVerrouillee(str(e)) from e
     meta = historique[historique["statut"] == "ok"].sort_values("date_utc").iloc[-1]  # dernière exécution réussie
     origine: dict = {
         "source": "regen",
@@ -346,6 +318,244 @@ def _regenerer_stock(
         **{k: meta[k] for k in ("date_utc", "fichier_source", "empreinte_source", "empreinte_config")},
     }
     return stock, origine
+
+
+def _lire_entree(chemin_toml_entree: Path) -> dict:
+    """Options d'ingestion du stock (``configs_entree_vect.toml``), prêtes pour ``charger_depuis_dataframe``.
+
+    Fichier absent : colonnes utilisées telles quelles, filtrage sur ``classe_resistance`` non nulle.
+    """
+    from loguru import logger
+
+    if not chemin_toml_entree.exists():
+        logger.debug(
+            f"configs_entree_vect.toml introuvable ({chemin_toml_entree}) "
+            f"— colonnes CSV utilisées telles quelles, filtrage sur classe_resistance"
+        )
+        return {}
+    toml_entree: dict = lire_toml(chemin_toml_entree)
+    mappage: dict[str, str] = toml_entree.get("mappage_colonnes", {})
+    filtrage: dict = toml_entree.get("filtrage", {})
+    section: dict = toml_entree.get("section", {})
+    if mappage:
+        logger.info(f"Mappage colonnes : {len(mappage)} entrée(s) ({chemin_toml_entree})")
+    if filtrage.get("colonne"):
+        logger.info(f"Filtrage CSV : {filtrage['colonne']!r} == {filtrage.get('valeur')!r}")
+    return {
+        "mappage_colonnes": mappage or None,
+        "filtrage_colonne": filtrage.get("colonne") or None,
+        "filtrage_valeur": filtrage.get("valeur") or None,
+        "section_colonne_forme": section.get("colonne_forme") or None,
+        "section_colonne_diametre": section.get("colonne_diametre") or None,
+    }
+
+
+def _charger_stock(
+    chemin_stock: Path | None,
+    chemin_source: Path,
+    chemin_sortie: Path,
+    chemin_filtres: Path,
+    nom_filtre: str,
+    chemin_toml_regen: Path,
+) -> tuple[pd.DataFrame, dict]:
+    """Stock du calcul et son origine : CSV direct, ou regen (base ``stock.duckdb``) puis lecture de la vue du filtre."""
+    from loguru import logger
+
+    if chemin_stock is not None:
+        logger.info(f"Stock direct : {chemin_stock}")
+        return (
+            pd.read_csv(chemin_stock, sep=";", comment="#", low_memory=False),
+            {"source": "csv", "chemin": str(chemin_stock)},
+        )
+    return _regenerer_stock(chemin_source, chemin_sortie, chemin_filtres, nom_filtre, chemin_toml_regen)
+
+
+def _id_combinaison(id_base: str, cfg_brut: dict, combo: dict) -> str:
+    """Identifiant d'une combinaison : id de la config + valeur de TOUS les champs multi-valués."""
+    suffixes: list[str] = [
+        f"{abrev}{_formater_valeur_id(combo[champ])}"
+        for champ, abrev in _ABBREV_COMBO.items()
+        if isinstance(cfg_brut.get(champ), list) and combo.get(champ) is not None
+    ]
+    return f"{id_base}_{'_'.join(suffixes)}" if suffixes else id_base
+
+
+def _journaliser_detail(
+    id_unique: str,
+    charges_k: dict,
+    longueurs_m: np.ndarray,
+    materiaux: list[ConfigMatériauVect],
+    taux_elu: dict[str, np.ndarray],
+    taux_els: dict[str, np.ndarray],
+) -> None:
+    """Détail DEBUG (``--verbose``) : charges et taux maximaux par vérification."""
+    from loguru import logger
+
+    logger.debug(f"    ── {id_unique} ──")
+    logger.debug(
+        f"    Charges (kN/m) : "
+        f"G_pp={float(np.mean(charges_k['g_pp_kNm'])):.3f}  G={charges_k['g_kNm']:.3f}  "
+        f"G2={charges_k['g2_kNm']:.3f}  Q={charges_k['q_kNm']:.3f}  "
+        f"S={charges_k['s_kNm']:.3f}  W={charges_k['w_kNm']:.3f}"
+    )
+    logger.debug(
+        f"    Longueurs : {longueurs_m[0]:.2f}→{longueurs_m[-1]:.2f} m  "
+        f"({len(longueurs_m)} pts)  |  {len(materiaux)} matériaux"
+    )
+    for titre, taux in (("ELU", taux_elu), ("ELS", taux_els)):
+        logger.debug(f"    {titre} — taux max (toutes L, tous matériaux) :")
+        for id_v, taux_arr in sorted(taux.items(), key=lambda x: -float(x[1].max())):
+            idx = np.unravel_index(int(np.argmax(taux_arr)), taux_arr.shape)
+            logger.debug(
+                f"      {id_v:<28} max={float(taux_arr.max()):.3f}"
+                f"  @ L={longueurs_m[idx[0]]:.2f}m  mat={materiaux[idx[1]].id_config_materiau}"
+            )
+
+
+def _calculer_combinaison(
+    config: ConfigCalculVect,
+    materiaux: list[ConfigMatériauVect],
+    ids_section: np.ndarray,
+) -> tuple[pd.DataFrame, dict]:
+    """Calcule une combinaison de paramètres scalaires : (résultats, ligne de config) prêts pour la base."""
+    if config.type_poutre not in TYPES_POUTRE:
+        raise ValueError(
+            f"Type de poutre inconnu : '{config.type_poutre}'. "
+            f"Types disponibles : {list(TYPES_POUTRE.keys())}"
+        )
+    type_poutre = TYPES_POUTRE[config.type_poutre](config)
+
+    pas: float = float(config.pas_longueur_m)
+    longueurs_m: np.ndarray = np.arange(
+        scalaire(config.L_min_m), scalaire(config.L_max_m) + pas / 2, pas
+    )
+    combinaisons = generer_combinaisons(config)
+    charges_k = calculer_charges_caracteristiques(config, materiaux, type_poutre)
+    espace = construire_espace(longueurs_m, combinaisons, materiaux, config, type_poutre, charges_k)
+
+    taux_elu, combo_elu, valeur_elu = verifier_elu(espace)
+    taux_els, combo_els, valeur_els = verifier_els(espace)
+    _journaliser_detail(config.id_config_calcul, charges_k, longueurs_m, materiaux, taux_elu, taux_els)
+
+    resultats = construire_resultats(
+        longueurs_m, ids_section, taux_elu, taux_els, combo_elu, combo_els, valeur_elu, valeur_els
+    )
+    return resultats, ligne_config(config, espace)
+
+
+def _calculer_configs(
+    base: BaseAbaque,
+    configs_brutes: list[dict],
+    tous_materiaux: list[ConfigMatériauVect],
+    sections: list[ConfigMatériauVect],
+    section_de_article: list[int],
+) -> dict[str, list[int]]:
+    """Calcule toutes les ``[[config_calcul]]`` et écrit les résultats dans la base.
+
+    Le calcul ne dépend que de la section : chaque configuration calcule les sections distinctes de ses
+    articles ; chaque article y renvoie par ``section_de_article``. Retourne le périmètre de chaque
+    configuration : ``{id_config_calcul: [indices d'articles retenus]}``.
+    """
+    from loguru import logger
+
+    pos_article: dict[int, int] = {id(m): i for i, m in enumerate(tous_materiaux)}
+    perimetres: dict[str, list[int]] = {}
+    ids_vus: set[str] = set()  # unicité des id_config_calcul développés
+
+    for cfg_brut in configs_brutes:
+        config_base: ConfigCalculVect = ConfigCalculVect(**cfg_brut)
+        id_base: str = config_base.id_config_calcul
+        logger.info(f"Config : {id_base} — type {config_base.type_poutre}")
+
+        retenus = appliquer_filtres(tous_materiaux, config_base.filtres)
+        if not retenus:
+            logger.warning(f"  Aucun matériau après filtrage pour {id_base}")
+            continue
+        logger.info(f"  {len(retenus)} matériaux retenus après filtrage")
+        if id_base in perimetres:
+            raise ValueError(f"id_config_calcul en double dans le TOML : '{id_base}'")
+        ids_articles: list[int] = [pos_article[id(m)] for m in retenus]
+        perimetres[id_base] = ids_articles
+        ids_sec: list[int] = list(dict.fromkeys(section_de_article[i] for i in ids_articles))
+        materiaux_calcul = [sections[i] for i in ids_sec]
+        logger.info(f"  {len(materiaux_calcul)} sections distinctes à calculer")
+
+        # Développement produit cartésien (hors filtres)
+        combos_scalaires: list[dict] = _developper_produit_cartesien(
+            {k: v for k, v in cfg_brut.items() if k != "filtres"}
+        )
+        logger.info(f"  {len(combos_scalaires)} combinaisons de paramètres")
+
+        for combo in combos_scalaires:
+            config: ConfigCalculVect = ConfigCalculVect(**{**combo, "filtres": []})
+            id_unique: str = _id_combinaison(id_base, cfg_brut, combo)
+            if id_unique in ids_vus:
+                raise ValueError(
+                    f"Identifiant de combinaison en double : '{id_unique}' "
+                    f"(deux [[config_calcul]] de même id_config_calcul ?)"
+                )
+            ids_vus.add(id_unique)
+            config.id_config_calcul = id_unique  # propagé dans la base
+
+            resultats, ligne = _calculer_combinaison(config, materiaux_calcul, np.array(ids_sec))
+            base.ajouter_combinaison(resultats, ligne, id_base)
+            logger.info(f"    {id_unique} → {len(resultats)} lignes")
+    return perimetres
+
+
+def _ecrire_sorties(
+    base: BaseAbaque,
+    df_stock: pd.DataFrame,
+    mappage_colonnes: dict[str, str],
+    tous_materiaux: list[ConfigMatériauVect],
+    sections: list[ConfigMatériauVect],
+    section_de_article: list[int],
+    perimetres: dict[str, list[int]],
+    chemin_toml_sortie: Path,
+    chemin_sortie: Path,
+    exporter_complet: bool,
+) -> int:
+    """Référentiels, vue ``abaque`` (longueur max des articles, indice de classement) et vues de sortie.
+
+    Retourne le nombre de lignes de la vue ``abaque`` (0 si aucune combinaison n'a été calculée).
+    """
+    from loguru import logger
+
+    articles: pd.DataFrame = pd.DataFrame(
+        {
+            "id_article": range(len(tous_materiaux)),
+            "id_produit": [m.id_produit for m in tous_materiaux],
+            "libelle": [m.libelle for m in tous_materiaux],
+            "essence": [m.essence for m in tous_materiaux],
+            "classe_estimee": [m.classe_estimee for m in tous_materiaux],
+            "id_section": section_de_article,
+            "longueur_max_article_m": pd.array(
+                _longueurs_max_articles(df_stock, mappage_colonnes, tous_materiaux), dtype="Float64"
+            ),
+        }
+    )
+    base.ecrire_referentiels(sections, articles, perimetres)
+    if "resultats" not in base._tables:
+        logger.warning("Aucun résultat calculé — aucune vue produite")
+        return 0
+
+    sortie_existe: bool = chemin_toml_sortie.exists()
+    config_indice: dict | None = (
+        lire_toml(chemin_toml_sortie).get("indice_de_classement", {}) if sortie_existe else None
+    )
+    creer_vue_abaque(base.con, config_indice)
+    n_lignes: int = base.con.execute("SELECT count(*) FROM abaque").fetchone()[0]
+    logger.info(f"abaque.duckdb → {n_lignes} lignes dans la vue 'abaque'")
+
+    if exporter_complet:
+        exporter_abaque_csv(base.con, chemin_sortie / "abaque_complet_global.csv")
+    if sortie_existe:
+        appliquer_vues_depuis_toml(base.con, chemin_toml_sortie, chemin_sortie)
+    else:
+        logger.warning(
+            f"configs_sortie_vect.toml introuvable ({chemin_toml_sortie}) — aucune vue dérivée produite"
+        )
+    return n_lignes
 
 
 def run(
@@ -358,9 +568,8 @@ def run(
     chemin_toml_sortie: Path = Path("configs_sortie_vect.toml"),
     chemin_toml_entree: Path = Path("configs_entree_vect.toml"),
     chemin_toml_regen: Path = Path("configs_regen.toml"),
-    sauvegarder_tenseurs: bool = False,
     exporter_complet: bool = False,
-) -> list[ResultatPortee]:
+) -> int:
     """Exécute le pipeline complet de calcul EC5 vectorisé.
 
     Parameters
@@ -368,360 +577,72 @@ def run(
     chemin_toml:
         Chemin vers le fichier de configuration TOML (externe au package).
     chemin_source:
-        Répertoire contenant ``ALL_PRODUIT_*.csv`` — utilisé si ``chemin_stock``
-        est None. ``sapeg_regen_stock`` auto-détecte le fichier le plus récent
-        et génère ``<chemin_sortie>/stock_enrichi.csv``.
-        Défaut : répertoire courant ``"."``.
+        Répertoire contenant ``ALL_PRODUIT_*.csv`` — utilisé si ``chemin_stock`` est None.
+        ``sapeg_regen_stock`` détecte le fichier le plus récent et écrit le stock dans
+        ``<chemin_sortie>/stock.duckdb``. Défaut : répertoire courant ``"."``.
     chemin_stock:
-        Chemin direct vers un CSV stock compatible (``b_mm``, ``h_mm``,
-        ``classe_resistance``). Si fourni, la régénération via
-        ``sapeg_regen_stock`` est ignorée.
+        Chemin direct vers un CSV stock compatible (``b_mm``, ``h_mm``, ``classe_resistance``).
+        Si fourni, la régénération via ``sapeg_regen_stock`` est ignorée.
     chemin_filtres:
         Chemin vers ``configs_filtre_regen.toml`` (filtres sapeg_regen_stock).
-        Défaut : ``./configs_filtre_regen.toml``.
     nom_filtre:
-        Nom du filtre à utiliser comme stock de calcul. Défaut : ``"charpente"``.
+        Nom du filtre du regen dont la vue ``vue_<filtre>`` donne le stock de calcul. Défaut : ``"charpente"``.
     chemin_sortie:
-        Répertoire de sortie pour les CSV résultats. Défaut : ``./resultats``.
+        Répertoire de sortie : ``stock.duckdb`` (regen), ``abaque.duckdb`` (résultats) et les CSV de vues.
     chemin_toml_sortie:
-        Chemin vers ``configs_sortie_vect.toml`` définissant les vues dérivées.
-        Si le fichier n'existe pas, seul ``abaque_complet_global.csv`` est écrit.
-        Défaut : ``./configs_sortie_vect.toml``.
+        Chemin vers ``configs_sortie_vect.toml`` (indice de classement et vues de sortie).
+        S'il n'existe pas, seules la base et la vue ``abaque`` sont produites.
     chemin_toml_entree:
-        Chemin vers ``configs_entree_vect.toml`` définissant le mappage des colonnes
-        du CSV stock. Si le fichier n'existe pas, les noms de colonnes sont utilisés
-        tels quels (identité). Défaut : ``./configs_entree_vect.toml``.
+        Chemin vers ``configs_entree_vect.toml`` (mappage des colonnes du stock, forme de section).
+        S'il n'existe pas, les noms de colonnes sont utilisés tels quels.
     chemin_toml_regen:
-        Chemin vers ``configs_regen.toml`` (réglages et profils du regen stock SAPEG,
-        utilisé quand le stock est régénéré). Défaut : ``./configs_regen.toml``.
-    sauvegarder_tenseurs:
-        Si True, sauvegarde les tenseurs de taux dans ``resultats/tenseurs.duckdb``
-        (table ``taux`` avec colonnes ``FLOAT[]`` par matériau, table ``materiaux_combo``).
+        Chemin vers ``configs_regen.toml`` (réglages et profils du regen stock SAPEG).
     exporter_complet:
         Si True, exporte aussi la vue ``abaque`` en ``abaque_complet_global.csv`` (très volumineux :
         une ligne par article × longueur × combinaison). Défaut : non — tout est dans ``abaque.duckdb``.
 
     Returns
     -------
-    list[ResultatPortee]
-        Tous les résultats agrégés (toutes configs, tous matériaux).
+    int
+        Nombre de lignes de la vue ``abaque`` (0 si aucune combinaison n'a été calculée).
     """
     from loguru import logger
 
     chemin_sortie.mkdir(parents=True, exist_ok=True)
+    entree: dict = _lire_entree(chemin_toml_entree)
+    df_stock, origine_stock = _charger_stock(
+        chemin_stock, chemin_source, chemin_sortie, chemin_filtres, nom_filtre, chemin_toml_regen
+    )
 
-    # ── Configuration ingestion CSV (configs_entree_vect.toml) ────────────────
-    mappage_colonnes: dict[str, str] = {}
-    filtrage_col: str | None = None
-    filtrage_val: str | None = None
-    section_col_forme: str | None = None
-    section_col_diam: str | None  = None
-    if chemin_toml_entree.exists():
-        toml_entree: dict = _lire_toml(chemin_toml_entree)
-        mappage_colonnes = toml_entree.get("mappage_colonnes", {})
-        filtrage_cfg: dict = toml_entree.get("filtrage", {})
-        filtrage_col = filtrage_cfg.get("colonne") or None
-        filtrage_val = filtrage_cfg.get("valeur") or None
-        section_cfg: dict = toml_entree.get("section", {})
-        section_col_forme: str | None = section_cfg.get("colonne_forme") or None
-        section_col_diam: str | None  = section_cfg.get("colonne_diametre") or None
-        if mappage_colonnes:
-            logger.info(
-                f"Mappage colonnes : {len(mappage_colonnes)} entrée(s) "
-                f"({chemin_toml_entree})"
-            )
-        if filtrage_col:
-            logger.info(f"Filtrage CSV : {filtrage_col!r} == {filtrage_val!r}")
-    else:
-        logger.debug(
-            f"configs_entree_vect.toml introuvable ({chemin_toml_entree}) "
-            f"— colonnes CSV utilisées telles quelles, filtrage sur classe_resistance"
-        )
-
-    # ── Stock : régénération (base du regen) ou fichier CSV direct ────────────
-    if chemin_stock is not None:
-        logger.info(f"Stock direct : {chemin_stock}")
-        df_stock: pd.DataFrame = pd.read_csv(chemin_stock, sep=";", comment="#", low_memory=False)
-        origine_stock: dict = {"source": "csv", "chemin": str(chemin_stock)}
-    else:
-        df_stock, origine_stock = _regenerer_stock(
-            chemin_source, chemin_sortie, chemin_filtres, nom_filtre, chemin_toml_regen
-        )
-
-    # ── Lecture TOML ──────────────────────────────────────────────────────────
     logger.info(f"Lecture TOML : {chemin_toml}")
-    toml_data: dict = _lire_toml(chemin_toml)
-    configs_brutes: list[dict] = toml_data.get("config_calcul", [])
+    configs_brutes: list[dict] = lire_toml(chemin_toml).get("config_calcul", [])
     if not configs_brutes:
         raise ValueError("Aucune [[config_calcul]] trouvée dans le fichier TOML.")
 
-    # ── Chargement matériaux ──────────────────────────────────────────────────
     logger.info(f"Chargement stock : {len(df_stock)} lignes ({origine_stock.get('source')})")
-    tous_materiaux = charger_depuis_dataframe(
-        df_stock,
-        mappage_colonnes=mappage_colonnes or None,
-        filtrage_colonne=filtrage_col,
-        filtrage_valeur=filtrage_val,
-        section_colonne_forme=section_col_forme,
-        section_colonne_diametre=section_col_diam,
-    )
+    tous_materiaux = charger_depuis_dataframe(df_stock, **entree)
     logger.info(f"{len(tous_materiaux)} matériaux chargés")
+    sections, section_de_article = _dedupliquer_sections(tous_materiaux)
 
-    # Store DuckDB tenseurs optionnel
-    store_tenseurs = None
-    if sauvegarder_tenseurs:
-        from .sortie.tenseur_duck import TenseurDuck
-
-        store_tenseurs = TenseurDuck(chemin_sortie / "tenseurs.duckdb")
-        logger.info(f"Store tenseurs DuckDB : {chemin_sortie / 'tenseurs.duckdb'}")
-
-    tous_resultats: list[ResultatPortee] = []
-    ids_vus: set[str] = set()  # unicité des id_config_calcul développés
-    ids_base_vus: set[str] = set()
-
-    # Le calcul ne dépend que de la section/classe : on calcule les sections distinctes une fois ;
-    # chaque article y renvoie par son indice (id_section). Les résultats vont dans la base DuckDB
-    # par blocs (jamais accumulés en mémoire).
-    sections_globales, section_de_article = _dedupliquer_sections(tous_materiaux)
-    pos_article: dict[int, int] = {id(m): i for i, m in enumerate(tous_materiaux)}
-    perimetres: dict[str, list[int]] = {}
     base: BaseAbaque = BaseAbaque(chemin_sortie / "abaque.duckdb")
-    base.ecrire_stock_source(df_stock, origine_stock)  # copie du stock + son origine : base autonome
-    logger.info(
-        f"{len(sections_globales)} sections distinctes pour {len(tous_materiaux)} articles "
-        f"→ base {chemin_sortie / 'abaque.duckdb'}"
-    )
-
-    # ── Boucle sur les configs du TOML ────────────────────────────────────────
-    for cfg_brut in configs_brutes:
-        config_base: ConfigCalculVect = ConfigCalculVect(**cfg_brut)
+    try:  # la base n'est remplacée qu'en cas de succès : un échec laisse la dernière base valide intacte
+        base.ecrire_stock_source(df_stock, origine_stock)  # copie du stock + son origine : base autonome
         logger.info(
-            f"Config : {config_base.id_config_calcul} — type {config_base.type_poutre}"
+            f"{len(sections)} sections distinctes pour {len(tous_materiaux)} articles "
+            f"→ base {chemin_sortie / 'abaque.duckdb'}"
         )
+        perimetres = _calculer_configs(base, configs_brutes, tous_materiaux, sections, section_de_article)
+        n_lignes: int = _ecrire_sorties(
+            base, df_stock, entree.get("mappage_colonnes") or {}, tous_materiaux, sections,
+            section_de_article, perimetres, chemin_toml_sortie, chemin_sortie, exporter_complet,
+        )
+    except BaseException:
+        base.abandonner()
+        raise
+    base.valider()
 
-        # Filtrage matériaux pour cette config
-        materiaux_filtres = appliquer_filtres(tous_materiaux, config_base.filtres)
-        if not materiaux_filtres:
-            logger.warning(
-                f"  Aucun matériau après filtrage pour {config_base.id_config_calcul}"
-            )
-            continue
-        logger.info(f"  {len(materiaux_filtres)} matériaux retenus après filtrage")
-        if config_base.id_config_calcul in ids_base_vus:
-            raise ValueError(f"id_config_calcul en double dans le TOML : '{config_base.id_config_calcul}'")
-        ids_base_vus.add(config_base.id_config_calcul)
-        ids_articles: list[int] = [pos_article[id(m)] for m in materiaux_filtres]
-        perimetres[config_base.id_config_calcul] = ids_articles
-        ids_sec: list[int] = list(dict.fromkeys(section_de_article[i] for i in ids_articles))
-        materiaux_filtres = [sections_globales[i] for i in ids_sec]
-        logger.info(f"  {len(materiaux_filtres)} sections distinctes à calculer")
-
-        # Développement produit cartésien (hors filtres)
-        cfg_sans_filtres: dict = cfg_brut.copy()
-        cfg_sans_filtres.pop("filtres", None)
-        combos_scalaires: list[dict] = _developper_produit_cartesien(cfg_sans_filtres)
-        logger.info(f"  {len(combos_scalaires)} combinaisons de paramètres")
-
-        resultats_config: list[ResultatPortee] = []
-
-        for combo in combos_scalaires:
-            config: ConfigCalculVect = ConfigCalculVect(**{**combo, "filtres": []})
-
-            # ── ID unique du combo (paramètres variables uniquement) ──────────
-            suffix_parts: list[str] = []
-            for champ, abbrev in _ABBREV_COMBO.items():
-                if isinstance(cfg_brut.get(champ), list):  # champ multi-valué → inclus dans l'ID
-                    val = combo.get(champ)
-                    if val is not None:
-                        suffix_parts.append(f"{abbrev}{_formater_valeur_id(val)}")
-
-            id_unique: str = (
-                f"{config_base.id_config_calcul}_{'_'.join(suffix_parts)}"
-                if suffix_parts
-                else config_base.id_config_calcul
-            )
-            if id_unique in ids_vus:
-                raise ValueError(
-                    f"Identifiant de combinaison en double : '{id_unique}' "
-                    f"(deux [[config_calcul]] de même id_config_calcul ?)"
-                )
-            ids_vus.add(id_unique)
-            config.id_config_calcul = id_unique  # propagé dans tous les exports
-
-            # Vérification type_poutre
-            if config.type_poutre not in TYPES_POUTRE:
-                raise ValueError(
-                    f"Type de poutre inconnu : '{config.type_poutre}'. "
-                    f"Types disponibles : {list(TYPES_POUTRE.keys())}"
-                )
-
-            # Instance du type de poutre
-            type_poutre = TYPES_POUTRE[config.type_poutre](config)
-
-            # Vecteur de longueurs
-            L_min: float = float(
-                config.L_min_m
-                if not isinstance(config.L_min_m, list)
-                else config.L_min_m[0]
-            )
-            L_max: float = float(
-                config.L_max_m
-                if not isinstance(config.L_max_m, list)
-                else config.L_max_m[0]
-            )
-            pas: float = float(config.pas_longueur_m)
-            longueurs_m: np.ndarray = np.arange(L_min, L_max + pas / 2, pas)
-
-            # Combinaisons EC0
-            combinaisons = generer_combinaisons(config)
-
-            # Charges caractéristiques
-            charges_k = calculer_charges_caracteristiques(
-                config, materiaux_filtres, type_poutre
-            )
-
-            # Espace tenseur
-            espace = construire_espace(
-                longueurs_m,
-                combinaisons,
-                materiaux_filtres,
-                config,
-                type_poutre,
-                charges_k,
-            )
-
-            # Vérifications
-            taux_elu, combo_elu, valeur_elu = verifier_elu(espace)
-            taux_els, combo_els, valeur_els = verifier_els(espace)
-
-            # ── Détail DEBUG ──────────────────────────────────────────────────
-            logger.debug(f"    ── {id_unique} ──")
-            g_pp_moy: float = float(np.mean(charges_k["g_pp_kNm"]))
-            logger.debug(
-                f"    Charges (kN/m) : "
-                f"G_pp={g_pp_moy:.3f}  G={charges_k['g_kNm']:.3f}  "
-                f"G2={charges_k['g2_kNm']:.3f}  Q={charges_k['q_kNm']:.3f}  "
-                f"S={charges_k['s_kNm']:.3f}  W={charges_k['w_kNm']:.3f}"
-            )
-            logger.debug(
-                f"    Longueurs : {longueurs_m[0]:.2f}→{longueurs_m[-1]:.2f} m  "
-                f"({len(longueurs_m)} pts)  |  {len(materiaux_filtres)} matériaux"
-            )
-            logger.debug("    ELU — taux max (toutes L, tous matériaux) :")
-            for id_v, taux_arr in sorted(
-                taux_elu.items(), key=lambda x: -float(x[1].max())
-            ):
-                idx = np.unravel_index(int(np.argmax(taux_arr)), taux_arr.shape)
-                mat_det: str = materiaux_filtres[idx[1]].id_config_materiau
-                logger.debug(
-                    f"      {id_v:<28} max={float(taux_arr.max()):.3f}"
-                    f"  @ L={longueurs_m[idx[0]]:.2f}m  mat={mat_det}"
-                )
-            logger.debug("    ELS — taux max :")
-            for id_v, taux_arr in sorted(
-                taux_els.items(), key=lambda x: -float(x[1].max())
-            ):
-                idx = np.unravel_index(int(np.argmax(taux_arr)), taux_arr.shape)
-                mat_det = materiaux_filtres[idx[1]].id_config_materiau
-                logger.debug(
-                    f"      {id_v:<28} max={float(taux_arr.max()):.3f}"
-                    f"  @ L={longueurs_m[idx[0]]:.2f}m  mat={mat_det}"
-                )
-
-            # Synthèse
-            resultats = synthetiser(
-                longueurs_m, taux_elu, taux_els, materiaux_filtres, config,
-                combo_elu=combo_elu, combo_els=combo_els,
-            )
-            resultats_config.extend(resultats)
-
-            # Accumulation abaque complet (global)
-            df_combo: pd.DataFrame = construire_df_complet(
-                longueurs_m,
-                taux_elu,
-                taux_els,
-                materiaux_filtres,
-                config,
-                combo_elu=combo_elu,
-                combo_els=combo_els,
-                valeur_elu=valeur_elu,
-                valeur_els=valeur_els,
-                limite_fleche_inst_eff=espace.limite_fleche_inst,
-                limite_fleche_fin_brut_eff=espace.limite_fleche_fin_brut,
-                limite_fleche_fin_eff=espace.limite_fleche_fin,
-                limite_fleche_2_eff=espace.limite_fleche_2,
-            )
-            base.ajouter_combinaison(df_combo, np.array(ids_sec), config_base.id_config_calcul)
-
-            # Sauvegarde tenseurs DuckDB optionnelle
-            if store_tenseurs is not None:
-                store_tenseurs.sauvegarder(
-                    id_unique,
-                    longueurs_m,
-                    taux_elu,
-                    taux_els,
-                    materiaux_filtres,
-                    combo_elu=combo_elu,
-                    combo_els=combo_els,
-                )
-                logger.debug(f"    Tenseurs sauvegardés dans tenseurs.duckdb")
-
-            # Libération RAM
-            del espace, taux_elu, taux_els, combo_elu, combo_els
-
-            logger.info(f"    {id_unique} → {len(resultats)} résultats")
-
-        tous_resultats.extend(resultats_config)
-
-    # ── Référentiels + vue « abaque » (longueur max article, indice de classement) ────────────────
-    articles: pd.DataFrame = pd.DataFrame(
-        {
-            "id_article": range(len(tous_materiaux)),
-            "id_produit": [m.id_produit for m in tous_materiaux],
-            "libelle": [m.libelle for m in tous_materiaux],
-            "essence": [m.essence for m in tous_materiaux],
-            "classe_estimee": [m.classe_estimee for m in tous_materiaux],
-            "id_section": section_de_article,
-            "longueur_max_article_m": pd.array(
-                _longueurs_max_articles(df_stock, mappage_colonnes, tous_materiaux),
-                dtype="Float64",
-            ),
-        }
-    )
-    try:
-        base.ecrire_referentiels(sections_globales, articles, perimetres)
-        if "resultats" not in base._tables:
-            logger.warning("Aucun résultat calculé — aucune vue produite")
-        else:
-            config_indice: dict | None = None
-            if chemin_toml_sortie.exists():
-                config_indice = _lire_toml(chemin_toml_sortie).get("indice_de_classement", {})
-            creer_vue_abaque(base.con, config_indice)
-            n_lignes: int = base.con.execute("SELECT count(*) FROM abaque").fetchone()[0]
-            logger.info(f"abaque.duckdb → {n_lignes} lignes dans la vue 'abaque'")
-
-            if exporter_complet:
-                exporter_abaque_csv(base.con, chemin_sortie / "abaque_complet_global.csv")
-
-            # ── Vues dérivées depuis le TOML de sortie ────────────────────────────────────────
-            if chemin_toml_sortie.exists():
-                appliquer_vues_depuis_toml(base.con, chemin_toml_sortie, chemin_sortie)
-            else:
-                logger.warning(
-                    f"configs_sortie_vect.toml introuvable ({chemin_toml_sortie}) "
-                    f"— aucune vue dérivée produite"
-                )
-    finally:
-        base.fermer()
-
-    if store_tenseurs is not None:
-        store_tenseurs.fermer()
-        logger.info(f"Tenseurs DuckDB fermés → {chemin_sortie / 'tenseurs.duckdb'}")
-
-    logger.info(
-        f"Pipeline terminé — {len(tous_resultats)} résultats dans {chemin_sortie}/"
-    )
-    return tous_resultats
+    logger.info(f"Pipeline terminé — {n_lignes} lignes dans {chemin_sortie}/")
+    return n_lignes
 
 
 def regenerer_vues(
@@ -741,7 +662,7 @@ def regenerer_vues(
         raise FileNotFoundError(f"TOML de sortie introuvable : {chemin_toml_sortie}")
     con = duckdb.connect(str(chemin_db))
     try:
-        creer_vue_abaque(con, _lire_toml(chemin_toml_sortie).get("indice_de_classement", {}))
+        creer_vue_abaque(con, lire_toml(chemin_toml_sortie).get("indice_de_classement", {}))
         return appliquer_vues_depuis_toml(con, chemin_toml_sortie, chemin_sortie)
     finally:
         con.close()
@@ -844,11 +765,6 @@ def cli() -> None:
         help="Régénère les CSV de vues depuis resultats/abaque.duckdb existant, sans recalculer",
     )
     parser.add_argument(
-        "--tenseurs",
-        action="store_true",
-        help="Sauvegarder les tenseurs de taux dans resultats/tenseurs.duckdb (FLOAT[] par matériau)",
-    )
-    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -863,30 +779,22 @@ def cli() -> None:
         return
 
     try:
-        _lancer(args)
-    except RuntimeError as e:
-        if type(e).__name__ != "BaseVerrouillee":  # base ouverte ailleurs : message clair, pas de traceback
-            raise
+        run(
+            chemin_toml=args.toml_calcul,
+            chemin_source=args.source,
+            chemin_stock=args.stock,
+            chemin_filtres=args.filtres,
+            nom_filtre=args.filtre,
+            chemin_sortie=args.sortie,
+            chemin_toml_sortie=args.toml_sortie,
+            chemin_toml_entree=args.toml_entree,
+            chemin_toml_regen=args.toml_regen,
+            exporter_complet=args.export_complet,
+        )
+    except BaseVerrouillee as e:  # base ouverte ailleurs : message clair, pas de traceback
         from loguru import logger
 
         logger.error(str(e))
         sys.exit(2)
-
-
-def _lancer(args) -> None:
-    """Exécute le calcul avec les arguments de la ligne de commande."""
-    run(
-        chemin_toml=args.toml_calcul,
-        chemin_source=args.source,
-        chemin_stock=args.stock,
-        chemin_filtres=args.filtres,
-        nom_filtre=args.filtre,
-        chemin_sortie=args.sortie,
-        chemin_toml_sortie=args.toml_sortie,
-        chemin_toml_entree=args.toml_entree,
-        chemin_toml_regen=args.toml_regen,
-        sauvegarder_tenseurs=args.tenseurs,
-        exporter_complet=args.export_complet,
-    )
 
 

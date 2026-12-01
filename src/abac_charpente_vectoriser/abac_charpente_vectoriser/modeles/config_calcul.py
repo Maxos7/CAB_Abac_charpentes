@@ -173,9 +173,9 @@ class ConfigCalculVect(BaseModel):
     deversement_charge_rive_comprimee: bool = True
 
     second_oeuvre: bool = False
-    limite_fleche_inst: float | None = None
-    limite_fleche_fin: float | None = None
-    limite_fleche_2: float | None = None
+    limite_fleche_inst: float | None = Field(default=None, gt=0.0)
+    limite_fleche_fin: float | None = Field(default=None, gt=0.0)
+    limite_fleche_2: float | None = Field(default=None, gt=0.0)
 
     longueur_appui_mm: float | list[float] = 50.0
     k_c90: float | list[float] = 1.0

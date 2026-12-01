@@ -194,7 +194,29 @@ Ces corrections ont un impact direct sur les portées admissibles calculées. To
 | **Déversement** | Charge sur la rive comprimée par défaut (`0,9·l + 2·h`) ; contreventement `entraxe_antideversement_mm = 0` (conservateur) |
 | **Second œuvre** | `g2 = 0,17 kN/m²` et `second_oeuvre = true` fixes quel que soit le plafond ; limite solive : 400 (TOML), 350 (CSV), 500 (CODIFAB plafond fragile ≤ 5 m) |
 
-### 3.7 Responsabilité d'interprétation des sorties
+### 3.7 Décisions d'ingénierie reportées (arbitrage du 2026-12-01 : à prendre plus tard)
+
+Ces choix changent les portées publiées. Ils sont **volontairement laissés en l'état** tant qu'ils ne sont pas tranchés ;
+les abaques produits aujourd'hui les portent tels quels. Dès qu'un choix est fait : le noter ici, l'écrire dans la TOML ou le
+code, et ajouter un test « golden » de la règle retenue.
+
+| N° | Décision | Situation actuelle et enjeu | Options |
+|---|---|---|---|
+| 1 | **Critères de flèche par axe** (`w_*_y`, `w_*_z`) | Non normatifs. Ils causent 413 110 échecs de panne (6,9 %) et retirent 0,75 à 1,25 m de portée à 30–45°. Ils compensent le fait que MD Bat compare la **résultante** des deux axes (la flèche verticale seule est 30 % sous MD Bat) | Garder avec une option TOML explicite et une mention dans le questionnaire · revenir à la résultante comme MD Bat · ne garder que la composante verticale (moins prudent) |
+| 2 | **Flèche du chevron** | Divisée par cos α et rapportée à la portée projetée : taux majoré d'environ 50 % à 35°. Sans effet tant qu'aucune config `Chevron` n'est calculée | Confirmer la convention (MD Bat) ou retirer la division |
+| 3 | **Marge d'appui sur la longueur des articles** | 100 mm par défaut (2 × `longueur_appui_mm`). Avec le pas de 250 mm du formulaire, toute marge de 1 à 250 mm retire **un cran** (0,25 m) aux articles dont la longueur est sur le pas (70 % du stock) | Garder 100 mm · fixer un cran de 250 mm (règle simple : « article ≥ portée + 25 cm ») |
+| 4 | **Limite de flèche du second œuvre de la solive** | 400 dans la TOML, 350 dans `limites_fleche_ec5.csv`, 500 dans le CODIFAB 1951 (plafond fragile, L ≤ 5 m) | Aligner sur une seule valeur et la documenter |
+| 5 | **Second œuvre fixe** | `g2 = 0,17 kN/m²` et `second_oeuvre = true` quel que soit le plafond (BA13 ou lambris) | Un jeu de paramètres par finition, ou deux abaques |
+| 6 | **Déversement** | `entraxe_antideversement_mm = 0` (aucun contreventement supposé), alors que le questionnaire parle d'anti-déversement | Choisir une valeur ou un abaque avec / sans |
+| 7 | **Classement des classes dans l'`indice_de_classement`** | `ordre_classes_resistance` ne contient ni `GT24` ni `D24` : ces classes sont classées en dernier, comme des classes inconnues. Les 38 articles contrecollés (propriétés de C24) passent donc après les lamellés-collés | Placer GT24 au niveau de C24 et D24 après les C |
+| 8 | **γ_M du bois massif reconstitué** | 1,30 (valeur du bois massif) par prudence, sans source normative pour le BMR ; 1,25 non confirmé | Lire le tableau 2.3 de la NF EN 1995-1-1/NA (texte officiel) |
+| 9 | **Classes de résistance estimées** | 120 articles sur 230 sans classe écrite : C18 par défaut, GT24 contrecollé, D24 chêne QP1. `inclure_estimee = true` les fait entrer dans le calcul | Confirmer auprès du fabricant, ou les exclure |
+| 10 | **Tables matériau** | GL24h et GL28h seulement recoupées ; autres GL en EN 1194 ancien ; `f_t,0` de C24 (14) à recouper avec l'EN 338:2016 | Tableau 5 de l'EN 14080:2013 (texte officiel) |
+
+Écarts non expliqués avec MD Bat (cas témoin, `docs/ETAT_FLECHES.md` §6) : `f_m,d` 9 % plus élevé dans le pipeline ; cisaillement
++48 % (MD Bat n'applique pas `k_cr`).
+
+### 3.8 Responsabilité d'interprétation des sorties
 
 Le fichier de sortie indique un `taux_global` et un indicateur `verifie` (booléen). La décision de retenir une portée, d'en modifier les conditions aux limites, ou d'adapter les charges relève de la **responsabilité exclusive de l'ingénieur** qui utilise les abaques.
 

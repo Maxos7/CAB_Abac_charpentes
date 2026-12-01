@@ -22,6 +22,7 @@ from ..ec1.neige import charge_neige_kNm
 from ..ec1.vent import charge_vent_kNm
 from ..modeles.config_calcul import ConfigCalculVect
 from ..modeles.config_materiau import ConfigMatériauVect
+from ..outils import scalaire
 from ..protocoles.type_poutre import TypePoutreVect
 
 
@@ -57,13 +58,13 @@ def calculer_charges_caracteristiques(
         - ``w_kNm``      : vent W en pression, ⊥ au rampant — scalaire
         - ``w_soulev_kNm``: vent W en soulèvement (dépression), ⊥ au rampant — scalaire
     """
-    entraxe_m: float = _sc(config.entraxe_m)
-    pente_deg: float = _sc(config.pente_deg)
-    g_k: float = _sc(config.g_k_kNm2)
-    g2_k: float = _sc(config.g2_k_kNm2)
-    q_k: float = _sc(config.q_k_kNm2)
-    s_k: float = _sc(config.s_k_kNm2)
-    w_k: float = _sc(config.w_k_kNm2)
+    entraxe_m: float = scalaire(config.entraxe_m)
+    pente_deg: float = scalaire(config.pente_deg)
+    g_k: float = scalaire(config.g_k_kNm2)
+    g2_k: float = scalaire(config.g2_k_kNm2)
+    q_k: float = scalaire(config.q_k_kNm2)
+    s_k: float = scalaire(config.s_k_kNm2)
+    w_k: float = scalaire(config.w_k_kNm2)
 
     g_pp_kNm: np.ndarray = type_poutre.poids_propre_kNm(materiaux)
     # g_k dans le TOML = G_total (G1 + G2). On extrait G1 = G_total − G2 pour éviter le
@@ -98,8 +99,3 @@ def calculer_charges_caracteristiques(
         "w_kNm": w_kNm,
         "w_soulev_kNm": w_soulev_kNm,
     }
-
-
-def _sc(v: float | list[float] | int | list[int]) -> float:
-    """Retourne la valeur scalaire ou le premier élément d'une liste."""
-    return float(v[0] if isinstance(v, list) else v)

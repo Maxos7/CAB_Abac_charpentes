@@ -12,7 +12,6 @@ dependencies = [
     "numpy==2.4.2",
     "pydantic>=2.0",
     "pandas>=2.2",
-    "tomllib>=1.0 ; python_version < '3.11'",
     "loguru>=0.7",
     "duckdb>=0.10",
 ]

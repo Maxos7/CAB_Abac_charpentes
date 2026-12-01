@@ -25,7 +25,6 @@ les composantes de charge q_y et q_z via ``TypePoutreVect.decomposer_charges()``
 
 from __future__ import annotations
 
-import math
 from importlib.resources import files
 
 import numpy as np
@@ -41,13 +40,9 @@ from ..ec5.proprietes import (
 from ..modeles.combinaison import CombinaisonEC0Vect
 from ..modeles.config_calcul import ConfigCalculVect
 from ..modeles.config_materiau import ConfigMatériauVect
+from ..outils import scalaire
 from ..protocoles.type_poutre import TypePoutreVect
 from .espace import EspaceCombinaisonTenseur
-
-
-def _sc(v: float | list[float] | int | list[int]) -> float:
-    """Retourne la valeur scalaire ou le premier élément d'une liste."""
-    return float(v[0] if isinstance(v, list) else v)
 
 
 def _charger_limites_fleche(usage: str) -> dict[str, float | None]:
@@ -124,7 +119,7 @@ def construire_espace(
     w_kNm: float = charges_k["w_kNm"]  # type: ignore[assignment]
     w_soulev_kNm: float = charges_k["w_soulev_kNm"]  # type: ignore[assignment]
 
-    classe_service: int = int(_sc(config.classe_service))
+    classe_service: int = int(scalaire(config.classe_service))
 
     # ── Propriétés EC5 ───────────────────────────────────────────────────────────
     k_mod_CM: np.ndarray = calculer_kmod_CM(combinaisons, materiaux, classe_service)
@@ -221,11 +216,13 @@ def construire_espace(
 
     # ── Limites ELS ──────────────────────────────────────────────────────────────
     limites: dict[str, float | None] = _charger_limites_fleche(config.usage)
-    lim_inst: float = config.limite_fleche_inst or limites["w_inst"]  # type: ignore[assignment]
+    lim_inst: float | None = limites["w_inst"] if config.limite_fleche_inst is None else config.limite_fleche_inst
     lim_fin_brut: float = float(limites["w_fin_brut"])
-    lim_fin: float = config.limite_fleche_fin or limites["w_fin"]  # type: ignore[assignment]
-    lim_2: float | None = config.limite_fleche_2 or (
-        limites["w_2"] if config.second_oeuvre else None
+    lim_fin: float = limites["w_fin"] if config.limite_fleche_fin is None else config.limite_fleche_fin
+    lim_2: float | None = (
+        config.limite_fleche_2
+        if config.limite_fleche_2 is not None
+        else (limites["w_2"] if config.second_oeuvre else None)
     )
 
     # ── Propriétés de section en vecteurs ────────────────────────────────────────
@@ -237,10 +234,6 @@ def construire_espace(
     I_y_arr: np.ndarray = np.array([m.I_y_cm4 for m in materiaux], dtype=float)
     I_z_arr: np.ndarray = np.array([m.I_z_cm4 for m in materiaux], dtype=float)
     E_arr: np.ndarray = np.array([m.E_0_mean_MPa for m in materiaux], dtype=float)
-
-    pente_rad: float | None = None
-    if hasattr(type_poutre, "_pente_rad"):
-        pente_rad = type_poutre._pente_rad  # type: ignore[attr-defined]
 
     return EspaceCombinaisonTenseur(
         longueurs_m=longueurs_m,
@@ -256,7 +249,7 @@ def construire_espace(
         q_G_kNm=q_G_qperm_LCM,
         q_G2_kNm=float(g2_kNm),
         longueur_projetee_m=type_poutre.longueur_projetee_m(longueurs_m),
-        pente_rad=pente_rad,
+        pente_rad=type_poutre.pente_rad,
         k_mod_CM=k_mod_CM,
         f_m_d_CM=resistances["f_m_d_CM"],
         f_v_d_CM=resistances["f_v_d_CM"],
@@ -278,8 +271,8 @@ def construire_espace(
         limite_fleche_fin_brut=lim_fin_brut,
         limite_fleche_fin=float(lim_fin),
         limite_fleche_2=float(lim_2) if lim_2 is not None else None,
-        longueur_appui_mm=float(_sc(config.longueur_appui_mm)),
-        k_c90=float(_sc(config.k_c90)),
+        longueur_appui_mm=float(scalaire(config.longueur_appui_mm)),
+        k_c90=float(scalaire(config.k_c90)),
         fleches_double=config.fleches_double or config.double_flexion,
         contre_fleche_mm=float(config.contre_fleche_mm),
         els_mask=els_mask,

@@ -36,56 +36,33 @@ Usage standalone (après un calcul) :
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
-import sys
 from pathlib import Path
 
 import duckdb
 import pandas as pd
 
+from ..outils import lire_toml
 from .abaque_complet import renommer_cols_elu_els
+from .sql import chemin as _lit_chemin
+from .sql import litteral as _sql
+from .sql import q as _q
 
 _BOM = b"\xef\xbb\xbf"
-
-
-def _lire_toml(chemin: Path) -> dict:
-    """Lit un fichier TOML. Compatible Python 3.11+ (tomllib stdlib) et 3.10 (tomli)."""
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib  # type: ignore[no-redef]
-    with open(chemin, "rb") as f:
-        return tomllib.load(f)
-
-
-def _q(nom: str) -> str:
-    return '"' + nom.replace('"', '""') + '"'
 
 
 # ── Filtrage ──────────────────────────────────────────────────────────────────
 
 
-def _sql(valeur) -> str:
-    """Littéral SQL d'une valeur Python (bool, nombre, texte)."""
-    if isinstance(valeur, bool):
-        return "TRUE" if valeur else "FALSE"
-    if isinstance(valeur, (int, float)):
-        return repr(valeur)
-    return "'" + str(valeur).replace("'", "''") + "'"
-
-
-def _clause_where(types: dict[str, str], filtres: list[dict]) -> tuple[str, list]:
+def _clause_where(types: dict[str, str], filtres: list[dict]) -> str:
     """Construit ``WHERE …`` (ET logique) depuis les filtres du TOML ; valeurs en littéraux SQL.
 
     ``types`` : ``{colonne: type SQL}`` de la vue ``abaque``. Un filtre sur une colonne absente est ignoré.
     Colonne booléenne + valeur ``"True"``/``"False"`` → booléen ; colonne texte + valeur booléenne → texte.
     """
     morceaux: list[str] = []
-    params: list = []
     for f in filtres:
         champ: str = f["champ"]
         op: str = f["operateur"]
@@ -116,7 +93,7 @@ def _clause_where(types: dict[str, str], filtres: list[dict]) -> tuple[str, list
                 f"Disponibles : egal, different, inferieur, superieur, "
                 f"inferieur_egal, superieur_egal, contient, in"
             )
-    return ("WHERE " + " AND ".join(morceaux)) if morceaux else "", params
+    return ("WHERE " + " AND ".join(morceaux)) if morceaux else ""
 
 
 # ── Export ────────────────────────────────────────────────────────────────────
@@ -137,23 +114,21 @@ def _liste_export(types: dict[str, str], colonnes: list[str]) -> str:
 
 
 def _ecrire_csv(
-    con: duckdb.DuckDBPyConnection, requete: str, params: list, chemin: Path
+    con: duckdb.DuckDBPyConnection, requete: str, chemin: Path
 ) -> int:
     """Exécute la requête et écrit le CSV (UTF-8 avec BOM, ``;``). Retourne le nombre de lignes."""
     tmp = chemin.with_name(chemin.name + ".tmp")
     tmp.unlink(missing_ok=True)
     n = con.execute(
-        f"COPY ({requete}) TO {_lit(tmp)} (FORMAT CSV, HEADER, DELIMITER ';')", params
+        f"COPY ({requete}) TO {_lit_chemin(tmp)} (FORMAT CSV, HEADER, DELIMITER ';')"
     ).fetchone()[0]
-    with open(chemin, "wb") as sortie, open(tmp, "rb") as source:
+    part = chemin.with_name(chemin.name + ".part")
+    with open(part, "wb") as sortie, open(tmp, "rb") as source:
         sortie.write(_BOM)
         shutil.copyfileobj(source, sortie, 1024 * 1024)
     tmp.unlink()
+    os.replace(part, chemin)  # le CSV final n'existe que complet
     return int(n)
-
-
-def _lit(chemin: Path) -> str:
-    return "'" + str(chemin).replace("\\", "/").replace("'", "''") + "'"
 
 
 # ── Vues ──────────────────────────────────────────────────────────────────────
@@ -207,7 +182,7 @@ def _produire_filtre(
     if chemin_csv is not None:
         types_vue = {r[0]: r[1] for r in con.execute(f"DESCRIBE {_q(nom_vue)}").fetchall()}
         requete = f"SELECT {_liste_export(types_vue, cols)} FROM {_q(nom_vue)}{ordre}"
-        _ecrire_csv(con, requete, [], chemin_csv)
+        _ecrire_csv(con, requete, chemin_csv)
     return n
 
 
@@ -215,7 +190,6 @@ def _produire_agregation(
     con: duckdb.DuckDBPyConnection,
     types: dict[str, str],
     where: str,
-    params: list,
     groupby: list[str],
     colonnes: list[str],
     trier_par: list[str],
@@ -245,11 +219,11 @@ def _produire_agregation(
     requete = (
         f"SELECT * EXCLUDE (_l_echec, _rang) FROM ("
         f"SELECT *, row_number() OVER (PARTITION BY {part} ORDER BY longueur_m DESC) AS _rang FROM ("
-        f"SELECT *, {echec} AS _l_echec FROM abaque {where}"
+        f"SELECT * FROM (SELECT *, {echec} AS _l_echec FROM abaque) {where}"
         f") WHERE {ok} AND (_l_echec IS NULL OR longueur_m < _l_echec)"
         f") WHERE _rang = 1"
     )
-    df_max: pd.DataFrame = con.execute(requete, params).df()
+    df_max: pd.DataFrame = con.execute(requete).df()
     if df_max.empty:
         return 0
 
@@ -283,7 +257,7 @@ def _produire_agregation(
 def exporter_abaque_csv(con: duckdb.DuckDBPyConnection, chemin: Path) -> int:
     """Exporte toute la vue ``abaque`` en CSV (colonnes ``*_[elu]``/``*_[els]``). Très volumineux."""
     types = {r[0]: r[1] for r in con.execute("DESCRIBE abaque").fetchall()}
-    return _ecrire_csv(con, f"SELECT {_liste_export(types, list(types))} FROM abaque", [], chemin)
+    return _ecrire_csv(con, f"SELECT {_liste_export(types, list(types))} FROM abaque", chemin)
 
 
 # ── Point d'entrée public ─────────────────────────────────────────────────────
@@ -314,7 +288,7 @@ def appliquer_vues_depuis_toml(
     """
     from loguru import logger
 
-    vues: list[dict] = _lire_toml(chemin_toml).get("vue", [])
+    vues: list[dict] = lire_toml(chemin_toml).get("vue", [])
     chemin_sortie.mkdir(parents=True, exist_ok=True)
 
     # La base reflète exactement le TOML : on retire les vues vue_* précédentes
@@ -340,7 +314,7 @@ def appliquer_vues_depuis_toml(
         )
         logger.info(f"Vue '{nom}' ({type_vue}) → {nom_vue}" + (f" + {chemin_csv.name}" if chemin_csv else ""))
 
-        where, _ = _clause_where(types, vue.get("filtres", []))
+        where = _clause_where(types, vue.get("filtres", []))
         n_ap = con.execute(f"SELECT count(*) FROM abaque {where}").fetchone()[0]
         if n_ap == 0:
             logger.warning(f"  Vue '{nom}' : aucune ligne après filtres — vue non créée")
@@ -353,7 +327,7 @@ def appliquer_vues_depuis_toml(
                     f"Vue '{nom}' de type 'agregation' : le champ 'groupby' est obligatoire dans le TOML."
                 )
             n = _produire_agregation(
-                con, types, where, [], groupby, vue.get("colonnes", []),
+                con, types, where, groupby, vue.get("colonnes", []),
                 vue.get("trier_par", []), nom_vue, chemin_csv,
             )
         elif type_vue == "filtre":

@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import io
+import subprocess
+import sys
+
 import duckdb
 import pandas as pd
 import pytest
 
 from abac_charpente_vectoriser.moteur_vect import regenerer_vues, run
+from abac_charpente_vectoriser.sortie.base_duck import BaseVerrouillee
 
 STOCK = """id_produit;libelle;essence;b_mm;h_mm;L_max_m;classe_resistance;classe_estimee
 A1;Chevron C24 63x175;Épicéa;63;175;3.0;C24;False
@@ -189,3 +194,114 @@ def test_stock_et_origine_copies_dans_la_base(sortie):
         assert con.execute("SELECT source FROM stock_source_origine").fetchone()[0] == "csv"
     finally:
         con.close()
+
+
+# ── Vue d'agrégation : portée max = avant le premier échec ───────────────────
+def _agregat(tmp_path, verifie: list[bool], where: str = ""):
+    """Exécute la vue ``agregation`` sur une table ``abaque`` minimale (une section, longueurs 2, 3, 4, 5…)."""
+    from abac_charpente_vectoriser.sortie.vues import _produire_agregation
+
+    con = duckdb.connect()
+    n = len(verifie)
+    con.execute(
+        "CREATE TABLE abaque AS SELECT * FROM (VALUES "
+        + ", ".join(f"('c', 'P1', {2.0 + i}, {str(v).lower()}, {0.5 if v else 1.2})" for i, v in enumerate(verifie))
+        + ") t(id_config_calcul, id_produit, longueur_m, verifie, elu_x)"
+    )
+    types = {r[0]: r[1] for r in con.execute("DESCRIBE abaque").fetchall()}
+    n_vue = _produire_agregation(
+        con, types, where, ["id_produit"], ["id_produit", "longueur_max_admissible_m"], [], "vue_t", None
+    )
+    lignes = con.execute("SELECT * FROM vue_t").df() if n_vue else None
+    con.close()
+    return n_vue, lignes
+
+
+def test_portee_max_avant_premier_echec(tmp_path):
+    """Un taux non monotone (OK, OK, échec, OK) ne doit pas valider la portée finale."""
+    n, vue = _agregat(tmp_path, [True, True, False, True])
+    assert n == 1 and vue.loc[0, "longueur_max_admissible_m"] == 3.0
+
+
+def test_portee_max_aucune_portee_admissible(tmp_path):
+    n, vue = _agregat(tmp_path, [False, False])
+    assert n == 0 and vue is None
+
+
+def test_filtre_verifie_ne_masque_pas_le_premier_echec(tmp_path):
+    """Avec un filtre `verifie`, les échecs sont retirés AVANT le calcul : la portée après un échec ne doit pas passer."""
+    n, vue = _agregat(tmp_path, [True, True, False, True], where="WHERE verifie")
+    assert n == 1 and vue.loc[0, "longueur_max_admissible_m"] == 3.0
+
+
+# ── Une exécution qui échoue ne détruit pas la dernière base valide ───────────
+def _lancer_run(d, toml: str = TOML, stock: str = STOCK):
+    (d / "stock.csv").write_text(stock, encoding="utf-8")
+    (d / "calc.toml").write_text(toml, encoding="utf-8")
+    run(
+        chemin_toml=d / "calc.toml",
+        chemin_stock=d / "stock.csv",
+        chemin_sortie=d / "out",
+        chemin_toml_sortie=d / "absent_sortie.toml",
+        chemin_toml_entree=d / "absent_entree.toml",
+    )
+    return d / "out" / "abaque.duckdb"
+
+
+def test_echec_conserve_la_derniere_base(tmp_path):
+    base = _lancer_run(tmp_path)
+    avant = base.read_bytes()
+    with pytest.raises(ValueError, match="Type de poutre inconnu"):
+        _lancer_run(tmp_path, toml=TOML.replace('type_poutre = "Solive"', 'type_poutre = "Inconnu"'))
+    assert base.read_bytes() == avant  # base précédente intacte
+    assert not base.with_name("abaque.duckdb.tmp").exists()  # pas de fichier temporaire oublié
+
+
+def test_base_verrouillee_detectee_avant_le_calcul(tmp_path):
+    """Une base ouverte ailleurs (ATTACH dans VSCodium) est refusée tout de suite, pas après 15 minutes."""
+    base = _lancer_run(tmp_path)
+    code = "import duckdb, sys, time; c = duckdb.connect(sys.argv[1], read_only=True); print('ok', flush=True); time.sleep(60)"
+    proc = subprocess.Popen([sys.executable, "-I", "-c", code, str(base)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "ok"
+        with pytest.raises(BaseVerrouillee, match="DETACH"):
+            _lancer_run(tmp_path)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert not base.with_name("abaque.duckdb.tmp").exists()
+
+
+# ── Marge d'appui avec un pas de 0,1 m (erreur d'arrondi des flottants) ───────
+def test_marge_appui_pas_de_0_1_sans_erreur_d_arrondi(tmp_path):
+    """1,1 + 0,1 = 1,2000000000000002 : un article de 1,2 m doit rester valable pour une portée de 1,1 m."""
+    stock = "id_produit;libelle;essence;b_mm;h_mm;L_max_m;classe_resistance;classe_estimee\nB1;x;Épicéa;63;175;1.2;C24;False\n"
+    toml = TOML.replace("L_min_m = 2.0", "L_min_m = 1.0").replace("L_max_m = 4.0", "L_max_m = 1.3").replace(
+        "pas_longueur_m = 1.0", "pas_longueur_m = 0.1"
+    )
+    base = _lancer_run(tmp_path, toml=toml, stock=stock)
+    con = duckdb.connect(str(base), read_only=True)
+    try:
+        raison = dict(con.execute(
+            "SELECT DISTINCT round(longueur_m, 1), verifie_raison = 'longueur_dépassée' FROM abaque WHERE id_produit = 'B1'"
+        ).fetchall())
+    finally:
+        con.close()
+    assert raison[1.1] is False  # 1,1 + 0,1 = 1,2000000000000002 ne doit pas dépasser 1,2
+    assert raison[1.2] is True   # 1,2 + 0,1 = 1,3 > 1,2
+
+
+# ── Réglages : pas de repli silencieux ─────────────────────────────────────────
+def test_filtre_d_entree_colonne_absente_refuse():
+    from abac_charpente_vectoriser.chargeur.depuis_csv import charger_depuis_dataframe
+
+    df = pd.read_csv(io.StringIO(STOCK), sep=";")
+    with pytest.raises(ValueError, match="statut_inconnu"):
+        charger_depuis_dataframe(df, filtrage_colonne="statut_inconnu", filtrage_valeur="retenu")
+
+
+def test_limite_de_fleche_nulle_refusee():
+    from abac_charpente_vectoriser.modeles.config_calcul import ConfigCalculVect
+
+    with pytest.raises(ValueError):
+        ConfigCalculVect(id_config_calcul="t", type_poutre="Solive", usage="solive", limite_fleche_inst=0)

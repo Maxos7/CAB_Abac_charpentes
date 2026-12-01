@@ -22,7 +22,6 @@ from __future__ import annotations
 import math
 from functools import lru_cache
 from importlib.resources import files
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -118,7 +117,13 @@ def charger_depuis_dataframe(
         df = df.rename(columns={v: k for k, v in mappage_colonnes.items() if v != k})
 
     # ── 2. Filtrage des lignes valides ────────────────────────────────────────
-    if filtrage_colonne and filtrage_colonne in df.columns:
+    if filtrage_colonne:
+        if filtrage_colonne not in df.columns:
+            raise ValueError(
+                f"Filtrage du stock : la colonne '{filtrage_colonne}' (configs_entree_vect.toml, [filtrage]) "
+                f"est absente du stock (colonnes : {sorted(df.columns)}). "
+                f"Corrigez le nom, ou retirez [filtrage] pour ne garder que les lignes ayant une classe de résistance."
+            )
         df = df[df[filtrage_colonne] == filtrage_valeur]
     else:
         df = df[df["classe_resistance"].notna()]
@@ -267,13 +272,3 @@ def charger_depuis_dataframe(
         )
         for row in df.itertuples(index=False)
     ]
-
-
-def charger_depuis_csv(
-    chemin_stock: Path,
-    separateur: str = ";",
-    **kwargs,
-) -> list[ConfigMatériauVect]:
-    """Charge les matériaux depuis un fichier CSV stock (mêmes options que ``charger_depuis_dataframe``)."""
-    df: pd.DataFrame = pd.read_csv(chemin_stock, sep=separateur, comment="#", low_memory=False)
-    return charger_depuis_dataframe(df, **kwargs)

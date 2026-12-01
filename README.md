@@ -28,7 +28,7 @@ Les dépendances Python sont installées automatiquement par UV au premier lance
 | `pandas` | Lecture/écriture CSV |
 | `pydantic` | Validation des configs TOML |
 | `loguru` | Journalisation |
-| `duckdb` | Base des résultats (`abaque.duckdb`) et tenseurs optionnels |
+| `duckdb` | Bases du stock (`stock.duckdb`) et des résultats (`abaque.duckdb`) |
 
 ---
 
@@ -73,10 +73,6 @@ uv run abac-vect --toml-calcul configs_calcul_vect.toml --vues-seulement
 Exporter aussi toute la vue en CSV (très volumineux, plusieurs dizaines de Go) :
 ```
 uv run abac-vect --toml-calcul configs_calcul_vect.toml --export-complet
-```
-Sauvegarder les tenseurs de taux (analyses avancées) :
-```
-uv run abac-vect --toml-calcul configs_calcul_vect.toml --tenseurs
 ```
 Afficher le détail des calculs :
 ```

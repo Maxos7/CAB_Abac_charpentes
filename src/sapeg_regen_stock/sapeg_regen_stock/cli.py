@@ -7,6 +7,7 @@ La logique est déléguée à pipeline.run() et à depot.Depot.
 from __future__ import annotations
 
 import sys
+import traceback
 from pathlib import Path
 
 import click
@@ -117,6 +118,8 @@ def regenerer(
         raise
     except Exception as e:
         click.echo(f"ERREUR inattendue : {e}", err=True)
+        if verbose:
+            click.echo(traceback.format_exc(), err=True)
         sys.exit(1)
 
 

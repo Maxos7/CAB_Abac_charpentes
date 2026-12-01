@@ -22,6 +22,7 @@ import numpy as np
 
 from ..modeles.config_calcul import ConfigCalculVect
 from ..modeles.config_materiau import ConfigMatériauVect
+from ..outils import scalaire
 
 
 class TypePoutreVect(ABC):
@@ -140,6 +141,11 @@ class TypePoutreVect(ABC):
         return None
 
     @property
+    def pente_rad(self) -> float | None:
+        """Pente du rampant en radians ; None pour une pièce horizontale."""
+        return None
+
+    @property
     def inclinaison_axe_y_rad(self) -> float:
         """Angle de l'axe fort y avec la verticale (0 par défaut ; α si section ⊥ au rampant)."""
         return 0.0
@@ -210,16 +216,16 @@ class TypePoutreInclineeVect(TypePoutreVect):
     """
 
     @property
+    def pente_rad(self) -> float | None:
+        return self._pente_rad
+
+    @property
     def inclinaison_axe_y_rad(self) -> float:
         return self._pente_rad
 
     def __init__(self, config: ConfigCalculVect) -> None:
         super().__init__(config)
-        pente_deg: float = float(
-            config.pente_deg[0]
-            if isinstance(config.pente_deg, list)
-            else config.pente_deg
-        )
+        pente_deg: float = scalaire(config.pente_deg)
         self._pente_rad: float = math.radians(pente_deg)
 
 

@@ -27,6 +27,7 @@ import pandas as pd
 
 from ..modeles.combinaison import CombinaisonEC0Vect
 from ..modeles.config_calcul import ConfigCalculVect
+from ..outils import scalaire
 
 _ORDRE_DUREES: list[str] = [
     "permanent", "long_terme", "moyen_terme", "court_terme", "instantane",
@@ -44,7 +45,7 @@ def _charger_psi(config: ConfigCalculVect) -> dict[str, dict]:
         files("abac_charpente_vectoriser.donnees").joinpath("psi_coefficients.csv")
     )
     df: pd.DataFrame = pd.read_csv(chemin, sep=";", comment="#").set_index("categorie")
-    cat_s: str = "neige_altitude" if _scalaire(config.altitude_m) > 1000.0 else "neige"
+    cat_s: str = "neige_altitude" if scalaire(config.altitude_m) > 1000.0 else "neige"
     lignes: dict[str, str] = {"Q": config.categorie_q, "S": cat_s, "W": "vent"}
     psi: dict[str, dict] = {}
     for charge, cat in lignes.items():
@@ -124,9 +125,9 @@ def generer_combinaisons(config: ConfigCalculVect) -> list[CombinaisonEC0Vect]:
     """
     psi: dict[str, dict] = _charger_psi(config)
     actives: dict[str, bool] = {
-        "Q": _scalaire(config.q_k_kNm2) > 0,
-        "S": _scalaire(config.s_k_kNm2) > 0,
-        "W": _scalaire(config.w_k_kNm2) > 0,
+        "Q": scalaire(config.q_k_kNm2) > 0,
+        "S": scalaire(config.s_k_kNm2) > 0,
+        "W": scalaire(config.w_k_kNm2) > 0,
     }
     principales: list[str] = [k for k in _CHARGES if actives[k]]
 
@@ -166,8 +167,3 @@ def generer_combinaisons(config: ConfigCalculVect) -> list[CombinaisonEC0Vect]:
         1.0, "Q", autres("Q", "psi_2"), psi, actives,
     ))
     return combos
-
-
-def _scalaire(v: float | list[float]) -> float:
-    """Retourne la valeur scalaire ou le premier élément d'une liste."""
-    return v[0] if isinstance(v, list) else v
